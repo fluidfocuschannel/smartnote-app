@@ -77,7 +77,11 @@ jobs:
           if ($app.HasExited) { throw "SmartNote closed by itself, code $($app.ExitCode)" }
           if (-not (Test-Path "$env:LOCALAPPDATA\io.github.fluidfocuschannel.smartnote\notes")) { throw "No notes folder" }
           Stop-Process $app
+          Start-Sleep 3
           "Installer: {0:N1} MB" -f ($setup.Length / 1MB)
+      - name: Type a note in the installed app and press Correct note
+        shell: pwsh
+        run: node tests/installed.js "$env:LOCALAPPDATA\SmartNote\smartnote.exe" (Get-ChildItem model-test/*.gguf).FullName
       - name: Scan the installer with Microsoft Defender
         shell: pwsh
         run: |
@@ -105,6 +109,8 @@ jobs:
       - run: cargo test --locked --release -p engine
       - name: Download the real model and correct a note
         run: cargo run --locked --release -p engine --example get_model -- model-test
+      - name: Score Correct note on 48 notes
+        run: node tests/notes.js model-test/*.gguf
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: SmartNote-Mac

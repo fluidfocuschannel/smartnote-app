@@ -13,6 +13,8 @@ const LETTERS: f32 = 4.0;
 const LEAD: f32 = 3.0;
 /// The same, while the rest of the sentence is not there to go by.
 const EARLY_LEAD: f32 = 6.0;
+/// The same, for a word that may be a name.
+const NAME_LEAD: f32 = 4.0;
 
 /// The furthest a word may be from the typed letters to be put in unasked.
 const FAR: f32 = 2.0;
@@ -110,7 +112,7 @@ pub fn check(
             let mut from = finding.e;
             for (next, words) in found[i + 1..].iter().take(20) {
                 after += &part(from, next.s);
-                after += if words.is_empty() {
+                after += if words.is_empty() || next.name {
                     &next.from
                 } else {
                     &next.to
@@ -127,9 +129,19 @@ pub fn check(
                 go_on = see(&finding, &weighed);
                 let early =
                     right.split_whitespace().count() < 3 && !right.ends_with(['.', '!', '?']);
-                settle(&mut finding, weighed, if early { EARLY_LEAD } else { LEAD });
+                // A name must be ruled out as well.
+                let enough = match () {
+                    _ if early => EARLY_LEAD,
+                    _ if finding.name => NAME_LEAD,
+                    _ => LEAD,
+                };
+                settle(&mut finding, weighed, enough);
                 settled.insert(key, (finding.to.clone(), finding.sure));
             }
+        }
+        if finding.name && !finding.sure {
+            before += &finding.from;
+            continue;
         }
         before += if options.is_empty() {
             &finding.from

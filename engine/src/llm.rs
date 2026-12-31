@@ -92,6 +92,53 @@ impl Llm {
         .concat()
     }
 
+    /// How likely the model finds each word of `text`, where `words` says at
+    /// which bytes they start and end. `before` is what comes before the text.
+    pub fn word_chances(
+        &self,
+        before: &str,
+        text: &str,
+        words: &[(usize, usize)],
+    ) -> Result<Vec<f32>, String> {
+        let vocab = self.model.vocab();
+        let all = format!("{before}{text}");
+        let mut tokens = vocab.tokenize(b"<|endoftext|>", false, true);
+        let marks = tokens.len();
+        tokens.extend(vocab.tokenize(all.as_bytes(), false, false));
+        let size = tokens.len() as u32 + 8;
+        let threads = threads();
+        let params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(size))
+            .with_n_batch(size)
+            .with_n_ubatch(size)
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads);
+        let mut ctx = self
+            .model
+            .new_context(&self.backend, params)
+            .map_err(|e| e.to_string())?;
+        let mut batch = LlamaBatch::new(tokens.len(), 1);
+        for (i, token) in tokens.iter().enumerate() {
+            batch
+                .add(*token, i as i32, &[0], true)
+                .map_err(|e| e.to_string())?;
+        }
+        ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+        let mut out = vec![0.0; words.len()];
+        let mut at = 0;
+        for (i, token) in tokens.iter().enumerate().skip(marks) {
+            let end = at + vocab.token_to_piece(*token, false, None).len();
+            let word = words
+                .iter()
+                .position(|w| w.0 + before.len() < end && at < w.1 + before.len());
+            if let Some(word) = word {
+                out[word] += log_chance(ctx.get_logits_ith(i as i32 - 1), *token);
+            }
+            at = end;
+        }
+        Ok(out)
+    }
+
     /// How natural each text sounds to the model, as a log probability. The
     /// texts should start alike: the shared start is only read once.
     pub fn naturalness(&self, texts: &[String]) -> Result<Vec<f32>, String> {

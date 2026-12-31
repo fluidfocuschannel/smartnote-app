@@ -6,10 +6,13 @@
 use crate::check::{Checker, Finding};
 use crate::context::{self, Settled};
 use crate::llm::{Llm, Turn};
+use crate::spell;
 
 /// Forms of one word, a group on each line. After the empty line come words that
 /// are often mixed up.
 const FORMS: &str = include_str!("forms.txt");
+/// Words that sound alike, a group on each line.
+const HOMOPHONES: &str = include_str!("homophones.txt");
 /// Small words that may be put in or taken out to make a sentence right.
 const ADD: &str =
     "a an the to of in on at for and so is are was were am be been has have had do does did";
@@ -20,7 +23,18 @@ const SHORT: &str = "rs mr ms dr st vs eg ie kg km cm mm ml oz lb etc approx";
 const NOTS: &str = "not no never nothing nobody none without cannot neither nor";
 
 /// How much more natural another form of a word must sound to be used.
-const LEAD: f32 = 5.0;
+const LEAD: f32 = 4.0;
+/// A verb likelier than this is taken to have the right form.
+const EXPECTED: f32 = -2.5;
+/// A word less likely than this is looked at again.
+const ODD: f32 = -7.0;
+/// The same for a word with a twin that sounds alike.
+const ODD_TWIN: f32 = -4.0;
+/// How far another real word may be, and how much better it must sound.
+const NEAR: f32 = 1.3;
+const WRONG_LEAD: f32 = 4.0;
+/// Words that say who, how many or when, which are never swapped for others.
+const FIXED: &str = "he she him her his hers one two three four five six seven eight nine ten eleven twelve hundred thousand lakh crore am pm monday tuesday wednesday thursday friday saturday sunday january february april june july august september october november december";
 /// Longest note to correct, in characters: about four pages.
 pub const MAX_NOTE: usize = 9000;
 /// Longest sentence to send, in characters.
@@ -64,7 +78,8 @@ pub fn spelling(
     let mut units: Vec<u16> = note.encode_utf16().collect();
     let split =
         |t: &str| -> Vec<String> { words(t).iter().map(|&(s, e)| plain(&t[s..e])).collect() };
-    let fits = |f: &&Finding| f.sure || f.grammar && safe(&split(&f.from), &split(&f.to), None);
+    let fits =
+        |f: &&Finding| f.sure || f.grammar && safe(&split(&f.from), &split(&f.to), None, true);
     for f in found.iter().rev().filter(fits) {
         units.splice(f.s..f.e, f.to.encode_utf16());
     }
@@ -94,7 +109,10 @@ pub fn grammar(
         if !on_step(done, total) {
             return Err("stopped".into());
         }
-        let mut now = part.text.to_string();
+        // The sentence before helps to tell what this one is about.
+        let line = out.rsplit('\n').next().unwrap_or("");
+        let from = line.char_indices().rev().nth(200).map_or(0, |(i, _)| i);
+        let mut now = wrong_words(llm, &line[from..], part.text)?;
         // A second look helps where only half of a change was safe to use.
         for _ in 0..2 {
             let reply = chat.reply(&now, now.len() / 2 + 40, 0, |_| on_step(done, total))?;
@@ -126,14 +144,76 @@ pub fn grammar(
     Ok(out)
 }
 
+/// Finds real words that are the wrong ones, such as "by" for "buy". Only words
+/// that surprise the model are looked at, and only everyday words that are
+/// spelled much like them can take their place.
+fn wrong_words(llm: &Llm, before: &str, sentence: &str) -> Result<String, String> {
+    let list = words(sentence);
+    let chances = llm.word_chances(before, sentence, &list)?;
+    let mut text = sentence.to_string();
+    let mut moved = 0isize;
+    for (i, &(s, e)) in list.iter().enumerate() {
+        let word = &sentence[s..e];
+        let low = plain(word);
+        let raised = word.starts_with(char::is_uppercase);
+        let twins = HOMOPHONES
+            .lines()
+            .find(|line| is(line, &low))
+            .unwrap_or_default();
+        if chances[i] >= if twins.is_empty() { ODD } else { ODD_TWIN }
+            || !word.chars().all(|c| c.is_ascii_alphabetic())
+            || is(NOTS, &low)
+            || is(FIXED, &low)
+            || raised && i > 0
+        {
+            continue;
+        }
+        let mut options = spell::near(&low, NEAR);
+        for twin in twins.split_whitespace().filter(|t| *t != low) {
+            options.retain(|(_, w)| w != twin);
+            options.push((0.5, twin.to_string()));
+        }
+        if options.is_empty() {
+            continue;
+        }
+        let (from, to) = ((s as isize + moved) as usize, (e as isize + moved) as usize);
+        let texts: Vec<String> = std::iter::once(&low)
+            .chain(options.iter().map(|(_, w)| w))
+            .map(|w| {
+                let mut w = w.clone();
+                if raised {
+                    w[..1].make_ascii_uppercase();
+                }
+                format!("{before}{}{w}{}", &text[..from], &text[to..])
+            })
+            .collect();
+        let natural = llm.naturalness(&texts)?;
+        let score = |k: usize| natural[k + 1] - 2.0 * options[k].0;
+        let best = (0..options.len())
+            .max_by(|&a, &b| score(a).total_cmp(&score(b)))
+            .unwrap_or(0);
+        if score(best) - natural[0] > WRONG_LEAD && !is(NOTS, &options[best].1) {
+            let next = texts[best + 1][before.len()..].to_string();
+            moved += next.len() as isize - text.len() as isize;
+            text = next;
+        }
+    }
+    Ok(text)
+}
+
 /// Tries the other forms of each common verb, such as "have" and "has", and
 /// uses one that sounds clearly better in the sentence.
 fn forms(llm: &Llm, sentence: &str) -> Result<String, String> {
     let groups = FORMS.split("\n\n").next().unwrap_or("");
+    let list = words(sentence);
+    let chances = llm.word_chances("", sentence, &list)?;
     let mut text = sentence.to_string();
     // Changing a word moves the later ones, so go from the end.
-    for (s, e) in words(sentence).into_iter().rev() {
+    for (i, (s, e)) in list.into_iter().enumerate().rev() {
         let word = &sentence[s..e];
+        if chances[i] > EXPECTED {
+            continue;
+        }
         let Some(group) = groups.lines().find(|line| is(line, word)) else {
             continue;
         };
@@ -343,13 +423,22 @@ fn kin(a: &str, b: &str) -> bool {
             .any(|line| line.split(' ').any(|w| w == a) && line.split(' ').any(|w| w == b))
 }
 
+/// Two words spelled so much alike that one can be a slip for the other.
+fn alike(a: &str, b: &str) -> bool {
+    let plain = |w: &str| w.len() > 1 && w.chars().all(|c| c.is_ascii_alphabetic());
+    plain(a)
+        && plain(b)
+        && ![a, b].iter().any(|w| is(FIXED, w) || is(NOTS, w))
+        && spell::distance(a, b) <= 1.0
+}
+
 fn is(list: &str, word: &str) -> bool {
     list.split(' ').any(|w| w == word)
 }
 
 /// True when putting `new` in place of `old` can't change what a note says.
 /// `next` is the word after them.
-fn safe(old: &[String], new: &[String], next: Option<&String>) -> bool {
+fn safe(old: &[String], new: &[String], next: Option<&String>, names: bool) -> bool {
     let (old, new) = (long(old), long(new));
     let nots = |list: &[String]| list.iter().filter(|w| is(NOTS, w)).count();
     // "I am" and "I'm" are both right.
@@ -363,6 +452,7 @@ fn safe(old: &[String], new: &[String], next: Option<&String>) -> bool {
             .iter()
             .position(|w| *w == word)
             .or_else(|| left.iter().position(|w| kin(word, w)))
+            .or_else(|| left.iter().position(|w| !names && alike(word, w)))
         {
             Some(i) => drop(left.remove(i)),
             None => gone.push(word),
@@ -397,6 +487,11 @@ fn merge(typed: &str, reply: &str, sentence: bool) -> (String, bool) {
     let gap = |text: &str, list: &[(usize, usize)], i: usize| -> String {
         text[list[i - 1].1..list[i].0].to_string()
     };
+    let named = |range: std::ops::Range<usize>| {
+        a[range]
+            .iter()
+            .any(|&(s, _)| typed[s..].starts_with(char::is_uppercase))
+    };
     let mut refused = false;
     let mut out: Vec<Word> = Vec::new();
     let (mut i, mut j) = (0, 0);
@@ -408,7 +503,7 @@ fn merge(typed: &str, reply: &str, sentence: bool) -> (String, bool) {
             let stops = (i.max(1)..(x + 1).min(old.len()))
                 .filter(|&k| k > i || i == x)
                 .any(|k| !gap(typed, &a, k).trim().is_empty());
-            if !stops && safe(&old[i..x], &new[j..y], old.get(x)) {
+            if !stops && safe(&old[i..x], &new[j..y], old.get(x), named(i..x)) {
                 let even = x - i == y - j;
                 for k in j..y {
                     out.push(Word {
@@ -586,6 +681,25 @@ mod tests {
         ] {
             takes(typed, reply, typed);
         }
+    }
+
+    #[test]
+    fn takes_a_word_spelled_like_the_typed_one() {
+        takes(
+            "I want to by food and also tp pay the rent.",
+            "I want to buy food and pay the rent.",
+            "I want to buy food and also tp pay the rent.",
+        );
+        takes(
+            "It is now time to stop.",
+            "It is not time to stop.",
+            "It is now time to stop.",
+        );
+        takes(
+            "Give two to Ravi on Monday.",
+            "Give too to Rani on Sunday.",
+            "Give two to Ravi on Monday.",
+        );
     }
 
     #[test]

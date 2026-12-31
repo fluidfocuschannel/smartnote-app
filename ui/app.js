@@ -97,12 +97,16 @@ async function check(typed) {
     return;
   }
   if (deleting || correcting() || note !== n || n.text !== text) return; // Typed on since; another check is coming.
-  const at = ta.selectionStart;
-  const typing = (f) => document.activeElement === ta && at > f.s && at <= f.e;
   findings = found.filter((f) => !typing(f));
   if (typed) putSure();
   render();
-  if (typed && findings.some((f) => !f.sure)) settle();
+  if (typed) settle();
+}
+
+/** True while the caret is still in the word. */
+function typing(f) {
+  const at = ta.selectionStart;
+  return document.activeElement === ta && at > f.s && at <= f.e;
 }
 
 /** Puts in the fixes that need no asking. */
@@ -136,8 +140,11 @@ async function settle() {
   const d = difference(text, n.text, ta.selectionStart);
   const known = skip();
   for (const f of shift(found, d.at, d.gone, d.added.length)) {
+    if (n.text.slice(f.s, f.e) !== f.from || known.has(f.from.toLowerCase()) || typing(f)) continue;
     const same = findings.find((x) => x.s === f.s && x.e === f.e);
-    if (same && n.text.slice(f.s, f.e) === f.from && !known.has(f.from.toLowerCase())) Object.assign(same, { to: f.to, sure: f.sure });
+    if (same) Object.assign(same, { to: f.to, sure: f.sure });
+    // One that only the sentence shows to be a mistake.
+    else if (f.sure && !findings.some((x) => overlap(x, f))) findings.push(f);
   }
   putSure();
   render();
@@ -621,7 +628,11 @@ function answerPanel() {
 }
 
 function correctedPanel(a, p) {
-  if (!a.edits.length) return [p('SmartNote found nothing to correct in this note.', '', { role: 'status' })];
+  if (!a.edits.length) {
+    const left = asks().length;
+    return [p(left ? `SmartNote was not sure enough to change anything. ${left === 1 ? 'One word is' : `${left} words are`} still underlined in orange. Click a word to choose.`
+      : 'SmartNote did not find any mistakes. It can miss some, so read the note through yourself too.', '', { role: 'status' })];
+  }
   const shown = [];
   let at = 0;
   for (const { s, e, to } of a.edits) {

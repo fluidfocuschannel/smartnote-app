@@ -267,3 +267,20 @@ test('Correct note keeps everything, and goes in only when used', { skip: !model
   await chord(KEY.ctrl, 'z');
   await becomes(before);
 });
+
+test('short typos, joined words and wrong real words are corrected', { skip: !model }, async () => {
+  await fresh();
+  await keys('I am going outside to by some food and also tp pay rent for my flat. Let me know if yu need anything so that I can by you als food when iam coming home. ');
+  await button('Correct note');
+  await until('the corrected note', async () => (await says('#panel')).includes('Use this'), 60000);
+  await button('Use this');
+  const out = await note();
+  assert.match(out, /to buy some food and also to pay rent for my flat\. Let me know if you need anything,? so that I can buy you al(?:so|l) food when I(?: a|')m coming home\./);
+});
+
+test('Correct note says so when it finds nothing', { skip: !model }, async () => {
+  await fresh();
+  await keys('The bank opens at ten and closes at four. ');
+  await button('Correct note');
+  await until('the message', async () => (await says('#panel')).includes('did not find any mistakes'), 60000);
+});

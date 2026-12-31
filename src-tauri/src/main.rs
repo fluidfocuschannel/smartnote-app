@@ -135,6 +135,10 @@ fn settle(
     if !llm::supported() || !app.model_file.exists() {
         return Err("no model".into());
     }
+    // No need to load the model for a note without doubts.
+    if !app.with_checker(&english, |c| c.unsure(&text, &words)) {
+        return Ok(vec![]);
+    }
     let Ok(slot) = app.llm.try_lock() else {
         return Err("busy".into());
     };

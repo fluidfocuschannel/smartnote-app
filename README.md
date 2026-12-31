@@ -41,6 +41,8 @@ npx tauri dev
 |---|---|
 | `npm test` | Typing rules: typos, names, addresses, questions, undo marks, what a correction changed, made-up facts in answers |
 | `cargo test -p engine` | Whole sentences through Harper, which corrections are safe to use, saving and deleting notes, the download and its fingerprint |
+| `node tests/notes.js <model>` | How many mistakes Correct note fixes in the 48 notes in `tests/notes`, and whether it harms any right word |
+| `node tests/installed.js <app> <model>` | The installed Windows app: types a note, presses Correct note, uses the result |
 | `npm run e2e` | The real window on Linux: typing, undo, questions, settings, search, restart. Set `SMARTNOTE_MODEL` to a SmolLM2 file to include the tests that need it |
 
 GitHub runs these on every change, checks every library for known vulnerabilities, and builds the installers. A tag such as `v0.1.0` makes a draft release with checksums and a signed record of the build, which anyone can check with `gh attestation verify <file> --repo fluidfocuschannel/smartnote-app`.

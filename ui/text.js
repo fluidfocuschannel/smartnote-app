@@ -44,7 +44,11 @@ luggages luggage,childrens children,
 woud would,wud would,wuld would,shoud should,shuld should,coud could,cud could,
 wher where,becase because,becaus because,somthing something,evry every,
 tomorow tomorrow,plese please,frend friend,grosseries groceries,
-grosery grocery,hungri hungry,buyed bought,goed went,sended sent,payed paid`;
+grosery grocery,hungri hungry,buyed bought,goed went,sended sent,payed paid,
+iam I'm,ihave I@have,iwill I@will,yu you,yuo you,tonite tonight,eated ate,comed came,
+sayed said,telled told,taked took,gived gave,maked made,runned ran,writed wrote,
+speaked spoke,teached taught,thinked thought,catched caught,sleeped slept,
+keeped kept,feeled felt,finded found,bringed brought,drived drove,selled sold`;
 const DICT = new Map(PAIRS.replace(/\n/g, '').split(',').map((p) => {
   const i = p.indexOf(' ');
   return [p.slice(0, i), p.slice(i + 1).replace(/@/g, ' ')];

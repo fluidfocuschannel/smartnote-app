@@ -8,6 +8,8 @@ use std::sync::Arc;
 
 /// Everyday Indian words written in English letters. They are not mistakes.
 const LOCAL_WORDS: &str = include_str!("local_words.txt");
+/// The words and short forms of two letters. Any other is a typo.
+const TWO_LETTERS: &str = "ac ad ah am an as at aw be bf bp by cc cm cv da di do dj dr ec eh er ex ft gb gf gm go ha he hi hm ho hr id if in is it ji ka ke kg ki km ko kw la lb ma mb me mg mi ml mm mr ms mu my na nd ne no of oh ok on or ow ox oz pa pc pg ph pi pm pt qr rd re rs se sh si so sq st tb th ti to tv uh um up us vs we wo ya ye yo";
 
 #[derive(Serialize, Debug, Clone, PartialEq)]
 pub struct Finding {
@@ -21,6 +23,9 @@ pub struct Finding {
     /// About how the words go together, and not about one word's spelling.
     #[serde(skip)]
     pub grammar: bool,
+    /// Perhaps a name, as it has a capital letter. Never to be asked about.
+    #[serde(skip)]
+    pub name: bool,
 }
 
 /// Words a misspelling could stand for, and how far each is from it.
@@ -37,6 +42,14 @@ pub fn dialect(english: &str) -> Dialect {
         "us" => Dialect::American,
         "gb" => Dialect::British,
         _ => Dialect::Indian,
+    }
+}
+
+fn starts_sentence(before: &[char]) -> bool {
+    let end = before.iter().rposition(|c| *c != ' ').map_or(0, |i| i + 1);
+    match before[..end].last() {
+        None | Some('\n') => true,
+        Some(c) => ".!?".contains(*c) && end < before.len(),
     }
 }
 
@@ -70,7 +83,15 @@ impl Checker {
         self.look(text, my_words)
             .into_iter()
             .map(|(finding, _)| finding)
+            .filter(|f| !f.name)
             .collect()
+    }
+
+    /// True when the note has a word that only its sentence can settle.
+    pub fn unsure(&mut self, text: &str, my_words: &[String]) -> bool {
+        self.look(text, my_words)
+            .iter()
+            .any(|(finding, options)| !finding.sure && !options.is_empty())
     }
 
     /// Each finding, with the words a misspelling could stand for.
@@ -100,9 +121,12 @@ impl Checker {
             let low = from.to_lowercase();
             // A capital letter or a non-English letter means a name or another
             // language.
-            if word.len() < 3
+            let name = word[0].is_ascii_uppercase() && starts_sentence(&chars[..s]);
+            if word.len() < 2
+                || word.len() == 2 && TWO_LETTERS.split(' ').any(|w| w == low)
                 || !word
                     .iter()
+                    .skip(usize::from(name))
                     .all(|c| c.is_ascii_lowercase() || "'’".contains(*c))
                 || joined(chars, s, e)
                 || mine.contains(&low)
@@ -110,14 +134,21 @@ impl Checker {
                 continue;
             }
             let plain = low.replace('’', "'");
-            if self
-                .dictionary
-                .get_word_metadata_str(&plain)
-                .is_some_and(|m| m.dialects.is_dialect_enabled(self.dialect))
-            {
+            let known = |w: &str| {
+                self.dictionary
+                    .get_word_metadata_str(w)
+                    .is_some_and(|m| m.dialects.is_dialect_enabled(self.dialect))
+            };
+            if word.len() > 2 && (known(&plain) || name && known(&from)) {
                 continue;
             }
-            let guess = spell::guess(&plain, &self.dictionary, self.dialect);
+            let mut guess = spell::guess(&plain, &self.dictionary, self.dialect);
+            if name {
+                guess.sure = false;
+                for (_, w) in &mut guess.words {
+                    w[..1].make_ascii_uppercase();
+                }
+            }
             if let Some((_, to)) = guess.words.first() {
                 let finding = Finding {
                     s: utf16[s],
@@ -126,6 +157,7 @@ impl Checker {
                     to: to.clone(),
                     sure: guess.sure,
                     grammar: false,
+                    name,
                 };
                 out.push((finding, guess.words));
             }
@@ -179,6 +211,7 @@ impl Checker {
                 to,
                 sure: false,
                 grammar: true,
+                name: false,
             };
             let clash = |(o, _): &(Finding, Options)| o.s < finding.e && finding.s < o.e;
             if finding.from != finding.to
