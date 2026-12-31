@@ -4,6 +4,8 @@
   "windows": ["main"],
   "permissions": [
     "allow-check",
+    "allow-settle",
+    "allow-correct",
     "allow-notes",
     "allow-save-note",
     "allow-delete-note",

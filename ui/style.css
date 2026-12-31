@@ -72,6 +72,7 @@ aside { flex: 0 0 310px; min-width: 0; padding: 20px; overflow-y: auto; display:
 .item > div { min-width: 0; overflow-wrap: anywhere }
 .grow { flex: 1 }
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 28px; user-select: text }
+.answer mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px var(--green); text-underline-offset: 5px }
 .warn { padding: 10px 12px; border-radius: 8px; background: var(--askbg) }
 .quote { padding: 10px 12px; border-radius: 8px; background: var(--paper); overflow-wrap: anywhere }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px }

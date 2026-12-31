@@ -2,6 +2,8 @@
 
 use engine::ask::{self, Kind};
 use engine::check::{Checker, Finding};
+use engine::context::{self, Settled};
+use engine::correct;
 use engine::download;
 use engine::llm::{self, Llm};
 use engine::store::{Note, Store};
@@ -10,13 +12,15 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
 /// The model takes about 400 MB of memory, so let go of it when not in use.
 const MODEL_IDLE: Duration = Duration::from_secs(300);
+/// Longest that live checking may keep the model busy in one go.
+const SETTLE_FOR: Duration = Duration::from_secs(10);
 
 struct App {
     store: Store,
@@ -24,6 +28,9 @@ struct App {
     /// The checker, and the kind of English it was made for.
     checker: Mutex<Option<(String, Checker)>>,
     llm: Mutex<Option<Llm>>,
+    settled: Mutex<Settled>,
+    /// How many answers are waiting for the model. Live checking makes way.
+    waiting: AtomicU64,
     /// Goes up with each answer, so an idle timer can tell if it is stale.
     llm_uses: AtomicU64,
     stop_answer: AtomicBool,
@@ -37,15 +44,138 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+impl App {
+    fn with_checker<T>(&self, english: &str, work: impl FnOnce(&mut Checker) -> T) -> T {
+        let mut slot = lock(&self.checker);
+        if slot.as_ref().is_some_and(|(e, _)| e != english) {
+            *slot = None;
+            lock(&self.settled).clear();
+        }
+        let (_, checker) = slot.get_or_insert_with(|| (english.to_string(), Checker::new(english)));
+        work(checker)
+    }
+}
+
+/// Runs some work with the model, which is loaded first if need be and let go
+/// again once it has not been used for a while.
+fn with_model<T>(
+    handle: &AppHandle,
+    mut slot: MutexGuard<'_, Option<Llm>>,
+    work: impl FnOnce(&Llm) -> Result<T, String>,
+) -> Result<T, String> {
+    let app = handle.state::<App>();
+    let model = match slot.take() {
+        Some(m) => m,
+        None => {
+            // A damaged or swapped file must not reach llama.cpp. Tests use
+            // another copy of the model, so only real builds check.
+            let real = cfg!(debug_assertions)
+                || download::fingerprint(&app.model_file)
+                    .is_ok_and(|f| f == download::MODEL_SHA256);
+            if !real {
+                let _ = std::fs::remove_file(&app.model_file);
+                return Err("damaged".into());
+            }
+            Llm::load(&app.model_file)?
+        }
+    };
+    let answer = work(&model);
+    *slot = Some(model);
+    drop(slot);
+
+    let mine = app.llm_uses.fetch_add(1, Ordering::SeqCst) + 1;
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(MODEL_IDLE);
+        let app = handle.state::<App>();
+        if app.llm_uses.load(Ordering::SeqCst) == mine {
+            lock(&app.llm).take();
+        }
+    });
+    answer
+}
+
+/// Like `with_model`, for an answer someone is waiting for.
+fn answer<T>(
+    handle: &AppHandle,
+    work: impl FnOnce(&Llm) -> Result<T, String>,
+) -> Result<T, String> {
+    let app = handle.state::<App>();
+    if !llm::supported() {
+        return Err("unsupported".into());
+    }
+    // Any answer still being written is no longer wanted.
+    app.waiting.fetch_add(1, Ordering::SeqCst);
+    app.stop_answer.store(true, Ordering::SeqCst);
+    let slot = lock(&app.llm);
+    app.waiting.fetch_sub(1, Ordering::SeqCst);
+    app.stop_answer.store(false, Ordering::SeqCst);
+    let answer = with_model(handle, slot, work);
+    if app.stop_answer.load(Ordering::SeqCst) {
+        return Err("stopped".into());
+    }
+    answer
+}
+
 #[tauri::command(async)]
 fn check(app: State<App>, text: String, english: String, words: Vec<String>) -> Vec<Finding> {
-    let mut slot = lock(&app.checker);
-    if slot.as_ref().map(|(e, _)| e) != Some(&english) {
-        *slot = Some((english.clone(), Checker::new(&english)));
+    app.with_checker(&english, |c| c.check(&text, &words))
+}
+
+/// `check`, with SmolLM2 choosing the word that fits the sentence. Gives up at
+/// once when the model is busy or not there.
+#[tauri::command(async)]
+fn settle(
+    handle: AppHandle,
+    app: State<App>,
+    text: String,
+    english: String,
+    words: Vec<String>,
+) -> Result<Vec<Finding>, String> {
+    if !llm::supported() || !app.model_file.exists() {
+        return Err("no model".into());
     }
-    slot.as_mut()
-        .map(|(_, c)| c.check(&text, &words))
-        .unwrap_or_default()
+    let Ok(slot) = app.llm.try_lock() else {
+        return Err("busy".into());
+    };
+    let start = Instant::now();
+    with_model(&handle, slot, |model| {
+        app.with_checker(&english, |checker| {
+            let mut settled = lock(&app.settled);
+            context::check(checker, model, &mut settled, &text, &words, |_, _| {
+                app.waiting.load(Ordering::SeqCst) == 0 && start.elapsed() < SETTLE_FOR
+            })
+        })
+    })
+}
+
+/// Corrects the whole note, one sentence at a time.
+#[tauri::command(async)]
+fn correct(
+    handle: AppHandle,
+    app: State<App>,
+    note: String,
+    english: String,
+    words: Vec<String>,
+    progress: Channel<(usize, usize)>,
+) -> Result<String, String> {
+    if note.chars().count() > correct::MAX_NOTE {
+        return Err("too long".into());
+    }
+    let go_on = || !app.stop_answer.load(Ordering::Relaxed);
+    answer(&handle, |model| {
+        let spelt = app.with_checker(&english, |checker| {
+            let mut settled = lock(&app.settled);
+            correct::spelling(checker, model, &mut settled, &note, &words, go_on)
+        })?;
+        let mut last = None;
+        correct::grammar(model, &spelt, |done, total| {
+            if last.replace(done) != Some(done) {
+                let _ = progress.send((done, total));
+            }
+            go_on()
+        })
+    })
 }
 
 #[tauri::command(async)]
@@ -137,52 +267,16 @@ fn ask(
     question: String,
     tries: u32,
 ) -> Result<String, String> {
-    if !llm::supported() {
-        return Err("unsupported".into());
-    }
     let kind = match kind.as_str() {
-        "summary" => Kind::Summary,
         "bullets" => Kind::Bullets,
         "ask" => Kind::Ask,
         _ => return Err("unknown kind".into()),
     };
-    // Any answer still being written is no longer wanted.
-    app.stop_answer.store(true, Ordering::SeqCst);
-    let mut slot = lock(&app.llm);
-    app.stop_answer.store(false, Ordering::SeqCst);
-    let model = match slot.take() {
-        Some(m) => m,
-        None => {
-            // A damaged or swapped file must not reach llama.cpp. Tests use
-            // another copy of the model, so only real builds check.
-            let real = cfg!(debug_assertions)
-                || download::fingerprint(&app.model_file)
-                    .is_ok_and(|f| f == download::MODEL_SHA256);
-            if !real {
-                let _ = std::fs::remove_file(&app.model_file);
-                return Err("damaged".into());
-            }
-            Llm::load(&app.model_file)?
-        }
-    };
-    let answer = ask::run(&model, kind, &note, &question, tries, |_| {
-        !app.stop_answer.load(Ordering::Relaxed)
-    });
-    *slot = Some(model);
-    drop(slot);
-
-    let mine = app.llm_uses.fetch_add(1, Ordering::SeqCst) + 1;
-    std::thread::spawn(move || {
-        std::thread::sleep(MODEL_IDLE);
-        let app = handle.state::<App>();
-        if app.llm_uses.load(Ordering::SeqCst) == mine {
-            lock(&app.llm).take();
-        }
-    });
-    if app.stop_answer.load(Ordering::SeqCst) {
-        return Err("stopped".into());
-    }
-    answer
+    answer(&handle, |model| {
+        ask::run(model, kind, &note, &question, tries, |_| {
+            !app.stop_answer.load(Ordering::Relaxed)
+        })
+    })
 }
 
 /// The window leaves a channel here, and hears on it when it is about to close.
@@ -252,6 +346,8 @@ fn main() {
                 model_file: download::model_path(&dir),
                 checker: Mutex::new(None),
                 llm: Mutex::new(None),
+                settled: Mutex::new(Settled::new()),
+                waiting: AtomicU64::new(0),
                 llm_uses: AtomicU64::new(0),
                 stop_answer: AtomicBool::new(false),
                 stop_download: AtomicBool::new(false),
@@ -282,6 +378,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             check,
+            settle,
+            correct,
             notes,
             save_note,
             delete_note,

@@ -18,7 +18,13 @@ pub struct Finding {
     pub to: String,
     /// Put in without asking. Only ever set for spelling.
     pub sure: bool,
+    /// About how the words go together, and not about one word's spelling.
+    #[serde(skip)]
+    pub grammar: bool,
 }
+
+/// Words a misspelling could stand for, and how far each is from it.
+pub(crate) type Options = Vec<(f32, String)>;
 
 pub struct Checker {
     dictionary: Arc<FstDictionary>,
@@ -61,6 +67,14 @@ impl Checker {
 
     /// `my_words` are left alone whatever their case.
     pub fn check(&mut self, text: &str, my_words: &[String]) -> Vec<Finding> {
+        self.look(text, my_words)
+            .into_iter()
+            .map(|(finding, _)| finding)
+            .collect()
+    }
+
+    /// Each finding, with the words a misspelling could stand for.
+    pub(crate) fn look(&mut self, text: &str, my_words: &[String]) -> Vec<(Finding, Options)> {
         let document = Document::new_plain_english(text, &self.dictionary);
         let chars = document.get_source();
         // utf16[i] is where character i starts in the editor's own counting.
@@ -78,7 +92,7 @@ impl Checker {
             .chain(my_words.iter().map(|w| w.to_lowercase()))
             .collect();
 
-        let mut out: Vec<Finding> = Vec::new();
+        let mut out: Vec<(Finding, Options)> = Vec::new();
         for token in document.tokens().filter(|t| t.kind.is_word()) {
             let (s, e) = (token.span.start, token.span.end);
             let word = &chars[s..e];
@@ -104,14 +118,16 @@ impl Checker {
                 continue;
             }
             let guess = spell::guess(&plain, &self.dictionary, self.dialect);
-            if let Some(to) = guess.words.into_iter().next() {
-                out.push(Finding {
+            if let Some((_, to)) = guess.words.first() {
+                let finding = Finding {
                     s: utf16[s],
                     e: utf16[e],
                     from,
-                    to,
+                    to: to.clone(),
                     sure: guess.sure,
-                });
+                    grammar: false,
+                };
+                out.push((finding, guess.words));
             }
         }
 
@@ -162,8 +178,9 @@ impl Checker {
                 from,
                 to,
                 sure: false,
+                grammar: true,
             };
-            let clash = |o: &Finding| o.s < finding.e && finding.s < o.e;
+            let clash = |(o, _): &(Finding, Options)| o.s < finding.e && finding.s < o.e;
             if finding.from != finding.to
                 && !finding.to.trim().is_empty()
                 && !finding.from.contains('\n')
@@ -173,10 +190,10 @@ impl Checker {
                     .split_whitespace()
                     .any(|w| mine.contains(&w.to_lowercase()))
             {
-                out.push(finding);
+                out.push((finding, vec![]));
             }
         }
-        out.sort_by_key(|f| f.s);
+        out.sort_by_key(|(f, _)| f.s);
         out
     }
 }

@@ -40,7 +40,11 @@ embarass embarrass,happend happened,happended happened,forword forward,
 foward forward,abotu about,aboout about,waht what,taht that,thsi this,whcih which,
 wiht with,thats that's,shes she's,hes he's,theyre they're,youre you're,whats what's,theyll they'll,youll you'll,weve we've,youve you've,theyve they've,itll it'll,
 informations information,equipments equipment,furnitures furniture,
-luggages luggage,childrens children`;
+luggages luggage,childrens children,
+woud would,wud would,wuld would,shoud should,shuld should,coud could,cud could,
+wher where,becase because,becaus because,somthing something,evry every,
+tomorow tomorrow,plese please,frend friend,grosseries groceries,
+grosery grocery,hungri hungry,buyed bought,goed went,sended sent,payed paid`;
 const DICT = new Map(PAIRS.replace(/\n/g, '').split(',').map((p) => {
   const i = p.indexOf(' ');
   return [p.slice(0, i), p.slice(i + 1).replace(/@/g, ' ')];
@@ -124,7 +128,8 @@ const RULES = [
   [new RegExp(`(\\b(?:yesterday|last (?:night|week|month|year)),? (?:i|we|they|he|she|you) )(${VERBS})\\b`, 'gi'), (w) => PAST[w]],
   [new RegExp(`((?:^|[.!?\\n] ?)(?:i|we|they) )(${VERBS.replace('see|', '')})(?= [^.!?\\n]{0,40}\\b(?:yesterday|last (?:night|week|month|year))\\b)`, 'gi'), (w) => PAST[w]],
   [/(\bi )(am having)(?= (?:an?|one|two|three|four|five|\d+|some) (?:elder |younger )?(?:brother|sister|son|daughter|child|kid|doubt))/gi, () => 'have'],
-  [/(\b(?:two|three|four|five|six|[2-9]|\d\d+) (?:elder |younger )?)(brother|sister|friend|son|daughter|ticket|boy|girl)(?=\s*(?:[.,;!?\n]|$)| (?:and|or|are|were|have|had|who|will|came|to|for|from|in|at|with)\b)/gi, (w) => `${w}s`],
+  [/(\b(?:two|three|four|five|six|[2-9]|\d\d+) (?:elder |younger )?)(brother|sister|friend|son|daughter|ticket|boy|girl|room|bag|packet|bottle|hour|day|week|month|year)(?=\s*(?:[.,;!?\n]|$)| (?:and|or|are|were|have|had|who|will|came|to|for|from|in|at|with|by|on|before|after|as)\b)/gi, (w) => `${w}s`],
+  [/()\b(since)(?= (?:(?:the )?(?:last|past) )?(?:an?|one|two|three|four|five|six|seven|eight|nine|ten|\d+|many|few) (?:hour|day|week|month|year)s?\b(?! (?:ago|back)))/gi, () => 'for'],
   [/()\b(less)(?= (?:people|children|friends|items|days|cars)\b)/gi, () => 'fewer'],
   [/(\blook(?:ing)? forward to )(meet|see|hear|visit|talk)\b/gi, (w) => `${w}ing`],
 ];
@@ -185,6 +190,58 @@ export function applyEdits(text, fixes, edits, caret) {
   }
   fixes.sort((a, b) => a.s - b.s);
   return { text, fixes, caret };
+}
+
+/** What changed between two versions of a note, as edits for `applyEdits`. */
+export function wordEdits(old, now) {
+  const cut = (t) => t.match(/[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}]+)*|\s|[^\p{L}\p{N}\p{M}\s]/gu) || [];
+  const isWord = (w) => /[\p{L}\p{N}]/u.test(w);
+  const a = cut(old), b = cut(now);
+  let head = 0, tail = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  while (tail < Math.min(a.length, b.length) - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const n = a.length - head - tail, m = b.length - head - tail;
+  // best[i][j] is how many pieces still match from a[head + i] and b[head + j].
+  const best = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      best[i][j] = a[head + i] === b[head + j] ? best[i + 1][j + 1] + 1 : Math.max(best[i + 1][j], best[i][j + 1]);
+    }
+  }
+  const runs = []; // [a from, a to, b from, b to]
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && a[head + i] === b[head + j]) {
+      i++;
+      j++;
+      continue;
+    }
+    const last = runs[runs.length - 1];
+    const run = last && last[1] === head + i && last[3] === head + j ? last : [head + i, head + i, head + j, head + j];
+    if (run !== last) runs.push(run);
+    if (j >= m || (i < n && best[i + 1][j] >= best[i][j + 1])) run[1] = head + ++i;
+    else run[3] = head + ++j;
+  }
+  // A change needs a word on both sides, or there is nothing to click on.
+  const out = [];
+  for (const run of runs) {
+    const empty = () => !a.slice(run[0], run[1]).some(isWord) || !b.slice(run[2], run[3]).some(isWord);
+    while (empty() && run[0] > 0 && a[run[0] - 1] !== '\n' && a[run[0] - 1] === b[run[2] - 1]) {
+      run[0]--;
+      run[2]--;
+    }
+    while (empty() && run[1] < a.length && a[run[1]] === b[run[3]]) {
+      run[1]++;
+      run[3]++;
+    }
+    const last = out[out.length - 1];
+    if (last && run[0] <= last[1]) {
+      last[1] = Math.max(last[1], run[1]);
+      last[3] = Math.max(last[3], run[3]);
+    } else out.push(run);
+  }
+  const place = (list, k) => list.slice(0, k).join('').length;
+  return out.map(([s, e, x, y]) => ({ s: place(a, s), e: place(a, e), from: a.slice(s, e).join(''), to: b.slice(x, y).join('') }));
 }
 
 const NUMBERS = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');

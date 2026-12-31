@@ -14,14 +14,14 @@ fn main() {
             continue;
         }
         let g = engine::spell::guess(typo, &dict, harper_core::Dialect::Indian);
-        first += (g.words.first().map(|w| w.as_str()) == Some(right)) as u32;
-        any += g.words.iter().any(|w| w == right) as u32;
+        first += (g.words.first().map(|w| w.1.as_str()) == Some(right)) as u32;
+        any += g.words.iter().take(3).any(|w| w.1 == right) as u32;
         if g.sure {
             sure += 1;
-            if g.words[0] != right {
+            if g.words[0].1 != right {
                 wrong += 1;
                 if verbose {
-                    println!("{typo} -> {} (meant {right})", g.words[0]);
+                    println!("{typo} -> {} (meant {right})", g.words[0].1);
                 }
             }
         }

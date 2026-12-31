@@ -5,8 +5,12 @@
 use harper_core::spell::Dictionary;
 use harper_core::Dialect;
 
+/// The words people write most. A typo is far likelier to be one of these.
+const COMMON: &str = include_str!("common_words.txt");
+
 pub struct Guess {
-    pub words: Vec<String>,
+    /// The likeliest words with how far each is from what was typed.
+    pub words: Vec<(f32, String)>,
     /// True when the best word is close enough, and far enough ahead of the
     /// next one, to put in without asking.
     pub sure: bool,
@@ -89,6 +93,9 @@ pub fn guess(typed: &str, dictionary: &impl Dictionary, dialect: Dialect) -> Gue
                 0.35
             };
         }
+        if COMMON.split_whitespace().any(|w| w == word) {
+            c -= 0.5;
+        }
         // "childrens" meant "children", not "children's".
         if word.ends_with("'s") && !chars.contains(&'\'') {
             c += 0.8;
@@ -104,7 +111,7 @@ pub fn guess(typed: &str, dictionary: &impl Dictionary, dialect: Dialect) -> Gue
                 && found.get(1).is_none_or(|next| next.0 - best.0 >= SURE_GAP)
         });
     Guess {
-        words: found.into_iter().take(3).map(|(_, w)| w).collect(),
+        words: found.into_iter().take(7).collect(),
         sure,
     }
 }

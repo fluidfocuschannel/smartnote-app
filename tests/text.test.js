@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEdits, difference, likely, linesAbout, notInNote, scan, shift, title, toAsk, when } from '../ui/text.js';
+import { applyEdits, difference, likely, linesAbout, notInNote, scan, shift, title, toAsk, when, wordEdits } from '../ui/text.js';
 
 const none = new Set();
 const fixed = (t, skip = none) => applyEdits(t, [], scan(t, 0, t.length, skip), 0).text;
@@ -154,4 +154,25 @@ test('a long note is quick to scan', () => {
   scan(t, 0, t.length, none);
   likely(t, none);
   assert.ok(performance.now() - start < 500);
+});
+
+test('shows what a correction changed, and nothing else', () => {
+  const changes = (a, b) => wordEdits(a, b).map((e) => `${e.from} > ${e.to}`);
+  assert.deepEqual(changes('He have to pay my rnt early', 'He has to pay my rent early.'), ['have > has', 'rnt > rent', 'early > early.']);
+  assert.deepEqual(changes('Went to bank. ', 'Went to the bank. '), ['to  > to the ']);
+  assert.deepEqual(changes('The same note.', 'The same note.'), []);
+  const words = ['a', 'pay', 'the', ' ', ' ', ' ', '\n', '.', ',', "don't", '6.40', '😀', 'नमस्ते'];
+  let seed = 7;
+  const pick = () => words[(seed = (seed * 16807) % 2147483647) % words.length];
+  for (let n = 0; n < 400; n++) {
+    const a = Array.from({ length: n % 23 }, pick).join(''), b = Array.from({ length: (n * 7) % 19 }, pick).join('');
+    const edits = wordEdits(a, b);
+    assert.equal(applyEdits(a, [], edits, 0).text, b, JSON.stringify([a, b]));
+    for (const e of edits) assert.equal(a.slice(e.s, e.e), e.from);
+  }
+});
+
+test('asks about "since" with a length of time', () => {
+  assert.deepEqual(asked('I have worked here since five years.'), ['since>for']);
+  assert.deepEqual(asked('I have worked here since 2019, or since a year ago, or since Monday.'), []);
 });

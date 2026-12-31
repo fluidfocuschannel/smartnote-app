@@ -3,6 +3,8 @@ fn main() {
     // does not allow.
     let commands = &[
         "check",
+        "settle",
+        "correct",
         "notes",
         "save_note",
         "delete_note",

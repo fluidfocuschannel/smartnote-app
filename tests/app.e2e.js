@@ -76,6 +76,13 @@ after(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
+test('the first start offers the model once, and typing works without it', async () => {
+  await until('the offer', async () => (await says('#panel')).includes('Download and continue'));
+  await button('Close');
+  await wait(300);
+  assert.equal(JSON.parse(readFileSync(join(data, 'settings.json'))).offered, true);
+});
+
 test('clear mistakes are fixed while typing', async () => {
   await keys('i recieved teh parcel tommorow ');
   await becomes('I received the parcel tomorrow ');
@@ -191,10 +198,10 @@ test('opening another note does not carry a fix over to it', async () => {
   assert.equal(await note(), 'Old temperture note');
 });
 
-test('without the model, asking for a summary offers the download', async () => {
+test('without the model, correcting a note offers the download', async () => {
   await fresh();
   await keys('Call the plumber on Monday about the kitchen tap and pay him 500 rupees. ');
-  await button('Summarise');
+  await button('Correct note');
   await until('the offer', async () => (await says('#panel')).includes('Download and continue'));
   await shot('setup');
 });
@@ -232,4 +239,31 @@ test('SmolLM2 answers a question and shows the line it came from', { skip: !mode
   await until('an answer', async () => (await says('#panel')).includes('From your note'), 60000);
   assert.match(await says('.quote'), /plumber on Monday/);
   await shot('question');
+});
+
+test('SmolLM2 picks the right word from the sentence while typing', { skip: !model }, async () => {
+  await fresh();
+  await keys('As I am playin cricket I am thursty and need water to drinc. ');
+  await until('the fixes', async () => (await note()) === 'As I am playing cricket I am thirsty and need water to drink. ', 30000).catch(async () => assert.fail(await note()));
+  await shot('context');
+  await chord(KEY.ctrl, 'z');
+  assert.match(await note(), /playin |thursty|drinc/);
+});
+
+test('Correct note keeps everything, and goes in only when used', { skip: !model }, async () => {
+  await fresh();
+  const typed = 'He have to pay the rnt for 2 room by 5 pm on Friday as the owner are asking for it early. We needs to buy some grosseries\n1. Bread\nMilk\nEggs';
+  await js('const t=document.getElementById("text");t.value=arguments[0];t.dispatchEvent(new Event("input"))', typed);
+  await button('Correct note');
+  await until('the corrected note', async () => (await says('#panel')).includes('Use this'), 60000);
+  const want = 'He has to pay the rent for 2 rooms by 5 pm on Friday as the owner is asking for it early. We need to buy some groceries.\n1. Bread\nMilk\nEggs';
+  assert.equal(await says('.answer'), want);
+  const before = await note();
+  assert.match(before, /He have to/);
+  await shot('correct');
+  await button('Use this');
+  await becomes(want);
+  await shot('corrected');
+  await chord(KEY.ctrl, 'z');
+  await becomes(before);
 });

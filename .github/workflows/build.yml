@@ -65,7 +65,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tauri build --bundles nsis -- --locked
       - run: cargo test --locked --release -p engine
-      - name: Download the real model and write a summary
+      - name: Download the real model and correct a note
         run: cargo run --locked --release -p engine --example get_model -- model-test
       - name: Install the app and open it
         shell: pwsh
@@ -103,7 +103,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npx tauri build --bundles dmg -- --locked
       - run: cargo test --locked --release -p engine
-      - name: Download the real model and write a summary
+      - name: Download the real model and correct a note
         run: cargo run --locked --release -p engine --example get_model -- model-test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
