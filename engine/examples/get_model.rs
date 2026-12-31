@@ -1,6 +1,6 @@
-//! Downloads SmolLM2 the way the app does, then has it write one summary:
+//! Downloads SmolLM2 the way the app does, then has it correct one note:
 //! cargo run --release -p engine --example get_model -- some/folder
-use engine::{ask, download, llm::Llm};
+use engine::{check::Checker, correct, download, llm::Llm};
 use std::sync::atomic::AtomicBool;
 
 fn main() {
@@ -17,13 +17,21 @@ fn main() {
     )
     .unwrap();
     println!("Downloaded {size} bytes, and the fingerprint is right.");
-    let note = "Call with Priya about the order. She will check the invoice amount and call back tomorrow morning. We need the new price by Friday.";
+    let note = "Yesterday I woud lik to buy grosseries but the shop were closed. He have to pay the ren early for 2 room.";
     let model = Llm::load(&to).unwrap();
     let start = std::time::Instant::now();
-    let answer = ask::run(&model, ask::Kind::Summary, note, "", 0, |_| true).unwrap();
-    println!("{:.1} s: {answer}", start.elapsed().as_secs_f32());
-    assert!(
-        answer.contains("Priya"),
-        "that is not a summary of the note"
-    );
+    let mut checker = Checker::new("in");
+    let mut settled = Default::default();
+    let spelt = correct::spelling(&mut checker, &model, &mut settled, note, &[], || true).unwrap();
+    let right = correct::grammar(&model, &spelt, |_, _| true).unwrap();
+    println!("{:.1} s: {right}", start.elapsed().as_secs_f32());
+    for want in [
+        "would like",
+        "groceries",
+        "He has to",
+        "the rent early",
+        "2 rooms",
+    ] {
+        assert!(right.contains(want), "{want} is missing");
+    }
 }

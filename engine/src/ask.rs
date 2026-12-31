@@ -1,5 +1,5 @@
 //! What SmolLM2 is asked for each button. The wording was chosen by trying
-//! several on real-style notes: a plain "write a summary" made it invent facts.
+//! several on real-style notes.
 use crate::llm::{Llm, Turn};
 
 /// Longest note sent to the model, in characters: about four pages.
@@ -8,17 +8,12 @@ const MAX_ANSWER: usize = 320;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
-    Summary,
     Bullets,
     Ask,
 }
 
 pub fn turns(kind: Kind, note: &str, question: &str) -> Vec<Turn> {
     let (system, user) = match kind {
-        Kind::Summary => (
-            "You summarise personal notes. Use only facts from the note.",
-            format!("Summarise this note in one or two short sentences.\n\n{note}"),
-        ),
         Kind::Bullets => (
             "You turn personal notes into short bullet points. Use only facts from the note.",
             format!("Turn this note into 3 to 6 short bullet points.\n\n{note}"),
@@ -82,6 +77,6 @@ mod tests {
             tidy(Kind::Bullets, raw),
             "- Milk\n- Eggs\n- Bread\n- 2 kg rice\n- 3.5 litres oil"
         );
-        assert_eq!(tidy(Kind::Summary, " 1. as is "), "1. as is");
+        assert_eq!(tidy(Kind::Ask, " 1. as is "), "1. as is");
     }
 }

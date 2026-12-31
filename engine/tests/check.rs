@@ -98,3 +98,19 @@ fn a_two_page_note_is_checked_quickly() {
     checker.check(&text, &[]);
     assert!(start.elapsed().as_millis() < 1500);
 }
+
+#[test]
+fn short_and_joined_words_are_asked_about() {
+    one("I need tp go home", "tp", "to", false);
+    one("Call me if yu can", "yu", "you", false);
+    one("I am here when iam free", "iam", "I am", false);
+    assert_eq!(found("in", "The tv and ac in my flat are on", &[]), []);
+}
+
+#[test]
+fn a_name_at_the_start_of_a_sentence_is_never_asked_about() {
+    assert_eq!(
+        found("in", "Deepthi came. Ishaan left. Zoya slept", &[]),
+        []
+    );
+}

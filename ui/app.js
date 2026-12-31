@@ -1,4 +1,4 @@
-import { applyEdits, difference, linesAbout, notInNote, overlap, scan, shift, title, toAsk, when } from './text.js';
+import { applyEdits, difference, likely, linesAbout, notInNote, overlap, scan, shift, title, toAsk, when, wordEdits } from './text.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
@@ -77,6 +77,10 @@ function saveSettings() {
 const skip = () => new Set([...settings.words, ...note.kept].map((w) => w.toLowerCase()));
 const asks = () => toAsk(note.text, findings, skip());
 
+let modelReady = false;
+// Nothing else may touch the note while it is being corrected as a whole.
+const correcting = () => answer?.state === 'working' && answer.kind === 'correct';
+
 let checkTimer = 0;
 function checkSoon(typed) {
   clearTimeout(checkTimer);
@@ -92,19 +96,59 @@ async function check(typed) {
   } catch {
     return;
   }
-  if (deleting || note !== n || n.text !== text) return; // Typed on since; another check is coming.
-  const at = ta.selectionStart;
-  const typing = (f) => document.activeElement === ta && at > f.s && at <= f.e;
-  const sure = typed && settings.auto && !composing && ta.selectionEnd === at
-    ? found.filter((f) => f.sure && !typing(f)) : [];
-  if (sure.length) {
-    remember(sure);
-    put(applyEdits(text, n.fixes, sure, at));
-    checkSoon(false);
-  }
-  findings = found.filter((f) => !sure.includes(f) && !typing(f));
-  for (const f of [...sure].reverse()) findings = shift(findings, f.s, f.e - f.s, f.to.length);
+  if (deleting || correcting() || note !== n || n.text !== text) return; // Typed on since; another check is coming.
+  findings = found.filter((f) => !typing(f));
+  if (typed) putSure();
   render();
+  if (typed) settle();
+}
+
+/** True while the caret is still in the word. */
+function typing(f) {
+  const at = ta.selectionStart;
+  return document.activeElement === ta && at > f.s && at <= f.e;
+}
+
+/** Puts in the fixes that need no asking. */
+function putSure() {
+  const at = ta.selectionStart;
+  if (!settings.auto || composing || ta.selectionEnd !== at) return;
+  const sure = findings.filter((f) => f.sure);
+  if (!sure.length) return;
+  remember(sure);
+  put(applyEdits(note.text, note.fixes, sure, at));
+  findings = findings.filter((f) => !f.sure);
+  for (const f of [...sure].reverse()) findings = shift(findings, f.s, f.e - f.s, f.to.length);
+  checkSoon(false);
+}
+
+let settling = false;
+/** Has SmolLM2 choose between words that only the sentence can decide. */
+async function settle() {
+  if (!modelReady || settling || !settings.auto) return;
+  settling = true;
+  const n = note, text = n.text;
+  let found = [];
+  try {
+    found = await invoke('settle', { text, english: settings.english, words: [...skip()] });
+  } catch {
+    // Without the model these stay questions.
+  }
+  settling = false;
+  if (deleting || correcting() || note !== n) return;
+  // The person may have typed on in the meantime.
+  const d = difference(text, n.text, ta.selectionStart);
+  const known = skip();
+  for (const f of shift(found, d.at, d.gone, d.added.length)) {
+    if (n.text.slice(f.s, f.e) !== f.from || known.has(f.from.toLowerCase()) || typing(f)) continue;
+    const same = findings.find((x) => x.s === f.s && x.e === f.e);
+    if (same) Object.assign(same, { to: f.to, sure: f.sure });
+    // One that only the sentence shows to be a mistake.
+    else if (f.sure && !findings.some((x) => overlap(x, f))) findings.push(f);
+  }
+  putSure();
+  render();
+  if (n.text !== text) checkSoon(true);
 }
 
 /** Keeps the current state for Ctrl+Z. `edits` are automatic fixes about to go in. */
@@ -296,12 +340,15 @@ async function startAnswer(kind, question = '', tries = 0) {
   open = null;
   render();
   const model = await invoke('model_state');
+  modelReady = model.supported && model.ready;
   if (answer !== mine) return;
   if (!model.supported) return failAnswer(mine, "This computer's processor is too old to run the language model. Spelling fixes still work.");
   if (!model.ready) {
     mine.state = coming ? 'downloading' : 'setup';
     return render();
   }
+  if (kind === 'setup') return closePanel();
+  if (kind === 'correct') return correctNote(mine);
   const text = note.text;
   try {
     const out = await invoke('ask', { kind, note: text, question, tries });
@@ -314,8 +361,47 @@ async function startAnswer(kind, question = '', tries = 0) {
     render();
   } catch (e) {
     if (answer !== mine || e === 'stopped') return;
-    failAnswer(mine, e === 'damaged' ? 'The SmolLM2 file was damaged, so it was removed. Try again to download a fresh copy.' : e === 'too long' ? 'This note is too long for SmolLM2. It reads about four pages at most.' : 'SmolLM2 could not run on this computer. Close some other apps and try again.');
+    failAnswer(mine, why(e));
   }
+}
+
+const why = (e) => (e === 'damaged' ? 'The SmolLM2 file was damaged, so it was removed. Try again to download a fresh copy.' : e === 'too long' ? 'This note is too long for SmolLM2. It reads about four pages at most.' : 'SmolLM2 could not run on this computer. Close some other apps and try again.');
+
+/** Works out a corrected note, to be looked at before it is used. */
+async function correctNote(mine) {
+  const text = mine.before = note.text, known = skip();
+  // The clear mistakes first, so that SmolLM2 reads a better note.
+  let start = applyEdits(text, [], scan(text, 0, text.length, known), 0).text;
+  start = applyEdits(start, [], likely(start, known), 0).text;
+  const progress = new Channel();
+  progress.onmessage = ([done, total]) => {
+    if (answer !== mine) return;
+    mine.at = [done, total];
+    showProgress();
+  };
+  try {
+    const out = await invoke('correct', { note: start, english: settings.english, words: [...known], progress });
+    if (answer !== mine) return;
+    mine.text = out;
+    mine.edits = wordEdits(text, out);
+    mine.state = 'done';
+    render();
+  } catch (e) {
+    if (answer === mine && e !== 'stopped') failAnswer(mine, why(e));
+  }
+}
+
+function useCorrected() {
+  const { before, edits, note: of } = answer;
+  if (of !== note) return;
+  if (note.text !== before) return startAnswer('correct');
+  remember(edits);
+  answer = null;
+  panel = null;
+  put(applyEdits(before, note.fixes, edits, ta.selectionStart));
+  findings = [];
+  after();
+  ta.focus();
 }
 
 function failAnswer(mine, message) {
@@ -336,15 +422,17 @@ async function download() {
   try {
     await invoke('download_model', { progress });
     coming = null;
+    modelReady = true;
     if (answer?.state === 'downloading') startAnswer(answer.kind, answer.question);
+    checkSoon(true);
   } catch (e) {
     coming = null;
     if (answer?.state !== 'downloading') return;
     const mine = answer;
-    const why = String(e);
-    failAnswer(mine, why.startsWith('fingerprint') || why.startsWith('file is') ? 'The download was not the file we expected, so it was thrown away. Please try again.'
-      : why.startsWith('disk') ? 'There is not enough space on the disk for the download.'
-        : why.startsWith('already') ? 'The download is still stopping. Try again in a moment.'
+    const reason = String(e);
+    failAnswer(mine, reason.startsWith('fingerprint') || reason.startsWith('file is') ? 'The download was not the file we expected, so it was thrown away. Please try again.'
+      : reason.startsWith('disk') ? 'There is not enough space on the disk for the download.'
+        : reason.startsWith('already') ? 'The download is still stopping. Try again in a moment.'
           : 'The download stopped. Check your internet connection and try again. It carries on from where it was.');
   }
 }
@@ -352,7 +440,12 @@ async function download() {
 function showProgress() {
   const mb = (n) => Math.round(n / 1e6);
   const bar = $('got'), label = $('gotText');
-  if (!bar || !coming) return;
+  if (bar && answer?.at) {
+    const [done, total] = answer.at;
+    bar.value = done / total;
+    label.textContent = `Sentence ${Math.min(done + 1, total)} of ${total}`;
+  }
+  if (!bar || !coming || answer?.state !== 'downloading') return;
   const { done, total } = coming;
   if (total) bar.value = done / total;
   label.textContent = total ? `${mb(done)} of ${mb(total)} MB` : `${mb(done)} MB`;
@@ -447,7 +540,7 @@ function renderPanel(waiting) {
   if (key && key === drawn) return;
   drawn = key;
   $('panel').replaceChildren(...(panel === 'changes' ? changesPanel(waiting) : panel === 'settings' ? settingsPanel() : panel === 'answer' && answer ? answerPanel() : []));
-  if (answer?.state === 'downloading') showProgress();
+  if (answer) showProgress();
 }
 
 function changesPanel(waiting) {
@@ -499,22 +592,27 @@ function answerPanel() {
   const a = answer;
   const p = (text, className = '', more = {}) => el('p', { className, ...more }, text);
   const again = el('button', { onclick: () => startAnswer(a.kind, a.question, a.tries + 1) }, 'Try again');
-  const top = heading(a.kind === 'summary' ? 'Summary' : a.kind === 'bullets' ? 'Bullets' : a.question);
+  const top = heading({ correct: 'Corrected note', bullets: 'Bullets', setup: 'One more thing' }[a.kind] || a.question);
   if (a.state === 'setup') {
     return [top,
-      p('Summaries and bullets need a small language model. It downloads once, then works without internet. Your notes stay on this computer.'),
+      p('SmartNote uses a small language model to choose the right word from the sentence, correct whole notes and make bullets. It downloads once, then works without internet. Your notes stay on this computer.'),
       p('SmolLM2, about 271 MB', 'soft'),
       el('button', { className: 'main', onclick: download }, 'Download and continue'),
-      p('Spelling fixes keep working without it.', 'soft')];
+      p('Clear spelling mistakes are fixed without it.', 'soft')];
   }
   if (a.state === 'downloading') {
     return [top, p('Downloading SmolLM2. You can close this and keep typing.', '', { role: 'status' }), el('progress', { id: 'got', max: 1 }), el('p', { id: 'gotText', className: 'soft' }),
       el('button', { onclick: stopDownload }, 'Stop')];
   }
+  if (a.state === 'working' && a.kind === 'correct') {
+    return [top, p('Reading your note, one sentence at a time.', '', { role: 'status' }), el('progress', { id: 'got', max: 1 }), el('p', { id: 'gotText', className: 'soft' }),
+      el('button', { onclick: closePanel }, 'Stop')];
+  }
   if (a.state === 'working') {
     return [top, p('Reading your note. This can take a few seconds.', 'soft', { role: 'status' }), el('button', { onclick: closePanel }, 'Stop')];
   }
   if (a.state === 'failed') return [top, p(a.message, 'warn', { role: 'status' }), again];
+  if (a.kind === 'correct') return [top, ...correctedPanel(a, p)];
   const found = a.lines.length ? [el('h3', {}, 'From your note'), ...a.lines.map((l) => p(l, 'quote'))] : [];
   const odd = a.odd.map((w) => `“${w}”`).join(', ');
   // An answer with made-up details is worse than none.
@@ -527,6 +625,25 @@ function answerPanel() {
     odd && p(`Not in your note: ${odd}. Check this before you use it.`, 'warn'),
     el('div', { className: 'buttons' }, el('button', { className: 'main', onclick: addAnswer }, 'Add to note'), again),
     p('SmolLM2 is small and can get things wrong. Check names, dates and amounts.', 'soft')].filter(Boolean);
+}
+
+function correctedPanel(a, p) {
+  if (!a.edits.length) {
+    const left = asks().length;
+    return [p(left ? `SmartNote was not sure enough to change anything. ${left === 1 ? 'One word is' : `${left} words are`} still underlined in orange. Click a word to choose.`
+      : 'SmartNote did not find any mistakes. It can miss some, so read the note through yourself too.', '', { role: 'status' })];
+  }
+  const shown = [];
+  let at = 0;
+  for (const { s, e, to } of a.edits) {
+    shown.push(a.before.slice(at, s), el('mark', {}, to));
+    at = e;
+  }
+  shown.push(a.before.slice(at));
+  return [
+    el('div', { className: 'answer' }, ...shown),
+    el('div', { className: 'buttons' }, el('button', { className: 'main', onclick: useCorrected }, 'Use this'), el('button', { onclick: closePanel }, 'Keep mine')),
+    p('Changed words are marked. Read them through, as some mistakes can be missed. Ctrl+Z puts your own words back.', 'soft', { role: 'status' })];
 }
 
 function dress() {
@@ -592,6 +709,8 @@ const askNow = () => $('question').value.trim() && startAnswer('ask', $('questio
 $('ask').onclick = askNow;
 $('question').onkeydown = (e) => e.key === 'Enter' && askNow();
 window.addEventListener('blur', save);
+// The last word is finished too, once the person moves on.
+ta.addEventListener('blur', () => note?.text && checkSoon(true));
 
 // ---- Starting ----
 
@@ -617,5 +736,12 @@ async function start() {
   if (notes.length) openNote(notes[0]);
   else newNote();
   ta.focus();
+  const model = await invoke('model_state');
+  modelReady = model.supported && model.ready;
+  if (model.supported && !model.ready && !settings.offered) {
+    settings.offered = true;
+    saveSettings();
+    startAnswer('setup');
+  }
 }
 start().catch(() => { $('problem').textContent = 'Your notes could not be opened. Close SmartNote and start it again.'; });
