@@ -48,6 +48,8 @@ pub fn fetch(
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .https_only(https_only)
         .timeout_connect(Some(Duration::from_secs(20)))
+        // Without this a lost connection could leave the download hanging.
+        .timeout_per_read(Some(Duration::from_secs(30)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .tls_config(
             ureq::tls::TlsConfig::builder()

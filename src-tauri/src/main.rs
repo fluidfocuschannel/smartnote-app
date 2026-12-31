@@ -12,7 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use tauri::ipc::Channel;
-use tauri::{Manager, State, WindowEvent};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
 /// The model takes about 400 MB of memory, so let go of it when not in use.
 const MODEL_IDLE: Duration = Duration::from_secs(300);
@@ -117,16 +118,19 @@ fn download_model(app: State<App>, progress: Channel<(u64, Option<u64>)>) -> Res
     result
 }
 
-/// Stops whatever is running for the answer panel.
 #[tauri::command]
-fn stop(app: State<App>) {
+fn stop_answer(app: State<App>) {
     app.stop_answer.store(true, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn stop_download(app: State<App>) {
     app.stop_download.store(true, Ordering::SeqCst);
 }
 
 #[tauri::command(async)]
 fn ask(
-    handle: tauri::AppHandle,
+    handle: AppHandle,
     app: State<App>,
     kind: String,
     note: String,
@@ -148,7 +152,18 @@ fn ask(
     app.stop_answer.store(false, Ordering::SeqCst);
     let model = match slot.take() {
         Some(m) => m,
-        None => Llm::load(&app.model_file)?,
+        None => {
+            // A damaged or swapped file must not reach llama.cpp. Tests use
+            // another copy of the model, so only real builds check.
+            let real = cfg!(debug_assertions)
+                || download::fingerprint(&app.model_file)
+                    .is_ok_and(|f| f == download::MODEL_SHA256);
+            if !real {
+                let _ = std::fs::remove_file(&app.model_file);
+                return Err("damaged".into());
+            }
+            Llm::load(&app.model_file)?
+        }
     };
     let answer = ask::run(&model, kind, &note, &question, tries, |_| {
         !app.stop_answer.load(Ordering::Relaxed)
@@ -171,6 +186,7 @@ fn ask(
 }
 
 /// The window leaves a channel here, and hears on it when it is about to close.
+/// Leaving another one after that keeps the window open.
 #[tauri::command]
 fn on_close(app: State<App>, channel: Channel<()>) {
     *lock(&app.closing) = Some(channel);
@@ -179,6 +195,35 @@ fn on_close(app: State<App>, channel: Channel<()>) {
 #[tauri::command]
 fn close_now(window: tauri::WebviewWindow) {
     let _ = window.destroy();
+}
+
+/// The usual Mac menu, except that Quit closes the window, which saves first.
+/// It has no Undo, so that Cmd+Z reaches SmartNote's own.
+fn mac_menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let quit = MenuItemBuilder::with_id("quit", "Quit SmartNote")
+        .accelerator("CmdOrCtrl+Q")
+        .build(handle)?;
+    let app = SubmenuBuilder::new(handle, "SmartNote")
+        .about(None)
+        .separator()
+        .hide()
+        .hide_others()
+        .separator()
+        .item(&quit)
+        .build()?;
+    let edit = SubmenuBuilder::new(handle, "Edit")
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let window = SubmenuBuilder::new(handle, "Window")
+        .minimize()
+        .close_window()
+        .build()?;
+    MenuBuilder::new(handle)
+        .items(&[&app, &edit, &window])
+        .build()
 }
 
 fn main() {
@@ -191,6 +236,16 @@ fn main() {
             }
         }))
         .setup(|app| {
+            if cfg!(target_os = "macos") {
+                app.set_menu(mac_menu(app.handle())?)?;
+                app.on_menu_event(|handle, event| {
+                    if event.id() == "quit" {
+                        if let Some(w) = handle.get_webview_window("main") {
+                            let _ = w.close();
+                        }
+                    }
+                });
+            }
             let dir = app.path().app_local_data_dir()?;
             app.manage(App {
                 store: Store::open(&dir)?,
@@ -216,8 +271,11 @@ fn main() {
                     api.prevent_close();
                     let window = window.clone();
                     std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_secs(2));
-                        let _ = window.destroy();
+                        // In case the window has stopped answering.
+                        std::thread::sleep(Duration::from_secs(5));
+                        if lock(&window.state::<App>().closing).is_none() {
+                            let _ = window.destroy();
+                        }
                     });
                 }
             }
@@ -232,11 +290,20 @@ fn main() {
             save_settings,
             model_state,
             download_model,
-            stop,
+            stop_answer,
+            stop_download,
             ask,
             on_close,
             close_now
         ])
-        .run(tauri::generate_context!())
-        .expect("SmartNote could not start");
+        .build(tauri::generate_context!())
+        .expect("SmartNote could not start")
+        .run(|handle, event| {
+            // Let an answer being written stop before the app goes away.
+            if let RunEvent::Exit = event {
+                let app = handle.state::<App>();
+                app.stop_answer.store(true, Ordering::SeqCst);
+                lock(&app.llm).take();
+            }
+        });
 }

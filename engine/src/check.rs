@@ -72,7 +72,11 @@ impl Checker {
         }
         utf16.push(at);
         let text_of = |s: usize, e: usize| chars[s..e].iter().collect::<String>();
-        let mine: Vec<String> = my_words.iter().map(|w| w.to_lowercase()).collect();
+        let mine: Vec<String> = LOCAL_WORDS
+            .split_whitespace()
+            .map(str::to_string)
+            .chain(my_words.iter().map(|w| w.to_lowercase()))
+            .collect();
 
         let mut out: Vec<Finding> = Vec::new();
         for token in document.tokens().filter(|t| t.kind.is_word()) {
@@ -88,7 +92,6 @@ impl Checker {
                     .all(|c| c.is_ascii_lowercase() || "'’".contains(*c))
                 || joined(chars, s, e)
                 || mine.contains(&low)
-                || LOCAL_WORDS.split_whitespace().any(|w| w == low)
             {
                 continue;
             }

@@ -38,8 +38,15 @@ function changed(n) {
   saveTimer = setTimeout(save, 300);
 }
 
-async function save() {
+// One write at a time, so that closing and deleting can wait for the last one.
+let writing = Promise.resolve(true);
+function save() {
   clearTimeout(saveTimer);
+  writing = writing.then(writeAll);
+  return writing;
+}
+
+async function writeAll() {
   const batch = [...unsaved];
   unsaved.clear();
   let failed = false;
@@ -77,6 +84,7 @@ function checkSoon(typed) {
 }
 
 async function check(typed) {
+  if (deleting) return;
   const n = note, text = n.text;
   let found;
   try {
@@ -84,7 +92,7 @@ async function check(typed) {
   } catch {
     return;
   }
-  if (note !== n || n.text !== text) return; // Typed on since; another check is coming.
+  if (deleting || note !== n || n.text !== text) return; // Typed on since; another check is coming.
   const at = ta.selectionStart;
   const typing = (f) => document.activeElement === ta && at > f.s && at <= f.e;
   const sure = typed && settings.auto && !composing && ta.selectionEnd === at
@@ -199,6 +207,7 @@ function after() {
 // ---- Notes ----
 
 function openNote(n) {
+  clearTimeout(checkTimer);
   if (note && !note.text && !unsaved.has(note) && note !== n) notes = notes.filter((x) => x !== note);
   if (answer) stopAnswer();
   note = n;
@@ -224,15 +233,25 @@ function newNote() {
   ta.focus();
 }
 
-async function deleteNote() {
+let deleting = false;
+async function deleteNote(e) {
+  // The second click of a double-click would delete the next note too.
+  if (deleting || e.detail > 1) return;
+  deleting = true;
+  ta.readOnly = true;
+  clearTimeout(checkTimer);
   const n = note;
-  await save();
   try {
+    await save();
     await invoke('delete_note', { id: n.id });
   } catch {
     $('problem').textContent = 'This note could not be deleted.';
     return;
+  } finally {
+    deleting = false;
+    ta.readOnly = false;
   }
+  unsaved.delete(n);
   const at = notes.indexOf(n);
   notes = notes.filter((x) => x !== n);
   if (notes.length) openNote(notes[Math.min(at, notes.length - 1)]);
@@ -257,13 +276,21 @@ async function bringBack() {
 
 // ---- Answers from SmolLM2 ----
 
+// The model on its way: { done, total }. It keeps coming with the panel closed.
+let coming = null;
+
 function stopAnswer() {
+  if (answer?.state === 'working') invoke('stop_answer').catch(() => {});
   answer = null;
-  invoke('stop').catch(() => {});
+}
+
+function stopDownload() {
+  invoke('stop_download').catch(() => {});
+  closePanel();
 }
 
 async function startAnswer(kind, question = '', tries = 0) {
-  if (answer && answer.state !== 'done') stopAnswer();
+  if (answer?.state === 'working') stopAnswer();
   const mine = answer = { kind, question, tries, note, state: 'working', text: '' };
   panel = 'answer';
   open = null;
@@ -272,7 +299,7 @@ async function startAnswer(kind, question = '', tries = 0) {
   if (answer !== mine) return;
   if (!model.supported) return failAnswer(mine, "This computer's processor is too old to run the language model. Spelling fixes still work.");
   if (!model.ready) {
-    mine.state = 'setup';
+    mine.state = coming ? 'downloading' : 'setup';
     return render();
   }
   const text = note.text;
@@ -287,7 +314,7 @@ async function startAnswer(kind, question = '', tries = 0) {
     render();
   } catch (e) {
     if (answer !== mine || e === 'stopped') return;
-    failAnswer(mine, e === 'too long' ? 'This note is too long for SmolLM2. It reads about four pages at most.' : 'SmolLM2 could not run on this computer. Close some other apps and try again.');
+    failAnswer(mine, e === 'damaged' ? 'The SmolLM2 file was damaged, so it was removed. Try again to download a fresh copy.' : e === 'too long' ? 'This note is too long for SmolLM2. It reads about four pages at most.' : 'SmolLM2 could not run on this computer. Close some other apps and try again.');
   }
 }
 
@@ -298,23 +325,22 @@ function failAnswer(mine, message) {
 }
 
 async function download() {
-  const mine = answer;
-  mine.state = 'downloading';
-  mine.done = 0;
-  mine.total = null;
+  answer.state = 'downloading';
+  coming = { done: 0, total: null };
   const progress = new Channel();
   progress.onmessage = ([done, total]) => {
-    if (answer !== mine || mine.state !== 'downloading') return;
-    mine.done = done;
-    mine.total = total;
+    coming = { done, total };
     showProgress();
   };
   render();
   try {
     await invoke('download_model', { progress });
-    if (answer === mine) startAnswer(mine.kind, mine.question);
+    coming = null;
+    if (answer?.state === 'downloading') startAnswer(answer.kind, answer.question);
   } catch (e) {
-    if (answer !== mine) return;
+    coming = null;
+    if (answer?.state !== 'downloading') return;
+    const mine = answer;
     const why = String(e);
     failAnswer(mine, why.startsWith('fingerprint') || why.startsWith('file is') ? 'The download was not the file we expected, so it was thrown away. Please try again.'
       : why.startsWith('disk') ? 'There is not enough space on the disk for the download.'
@@ -326,9 +352,10 @@ async function download() {
 function showProgress() {
   const mb = (n) => Math.round(n / 1e6);
   const bar = $('got'), label = $('gotText');
-  if (!bar) return;
-  if (answer.total) bar.value = answer.done / answer.total;
-  label.textContent = answer.total ? `${mb(answer.done)} of ${mb(answer.total)} MB` : `${mb(answer.done)} MB`;
+  if (!bar || !coming) return;
+  const { done, total } = coming;
+  if (total) bar.value = done / total;
+  label.textContent = total ? `${mb(done)} of ${mb(total)} MB` : `${mb(done)} MB`;
 }
 
 function addAnswer() {
@@ -481,8 +508,8 @@ function answerPanel() {
       p('Spelling fixes keep working without it.', 'soft')];
   }
   if (a.state === 'downloading') {
-    return [top, p('Downloading SmolLM2. You can keep typing.', '', { role: 'status' }), el('progress', { id: 'got', max: 1 }), el('p', { id: 'gotText', className: 'soft' }),
-      el('button', { onclick: closePanel }, 'Stop')];
+    return [top, p('Downloading SmolLM2. You can close this and keep typing.', '', { role: 'status' }), el('progress', { id: 'got', max: 1 }), el('p', { id: 'gotText', className: 'soft' }),
+      el('button', { onclick: stopDownload }, 'Stop')];
   }
   if (a.state === 'working') {
     return [top, p('Reading your note. This can take a few seconds.', 'soft', { role: 'status' }), el('button', { onclick: closePanel }, 'Stop')];
@@ -568,11 +595,16 @@ window.addEventListener('blur', save);
 
 // ---- Starting ----
 
-const closing = new Channel();
-closing.onmessage = async () => {
-  await save();
-  invoke('close_now');
-};
+// Hears when the window is about to close, and saves the last words first.
+function onClose(last) {
+  const channel = new Channel();
+  channel.onmessage = async () => {
+    if ((await save()) || last) return invoke('close_now');
+    $('problem').textContent = 'This note could not be saved. Copy the text first, or close again to leave without saving it.';
+    return onClose(true);
+  };
+  return invoke('on_close', { channel });
+}
 
 async function start() {
   const kept = await invoke('settings');
@@ -581,7 +613,7 @@ async function start() {
   dress();
   notes = (await invoke('notes')).map((n) => ({ ...n, fixes: Array.isArray(n.fixes) ? n.fixes : [] }));
   seen = new Set(notes.flatMap((n) => n.fixes.map((f) => f.id)));
-  await invoke('on_close', { channel: closing });
+  await onClose(false);
   if (notes.length) openNote(notes[0]);
   else newNote();
   ta.focus();

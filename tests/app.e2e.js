@@ -170,6 +170,27 @@ test('search, delete and bring back', async () => {
   await until('the note to return', async () => (await says('#list')).includes('Dentist'));
 });
 
+test('a note deleted straight after a typo stays deleted, and the next note is safe', async () => {
+  await fresh();
+  await keys('The temperture is fine ');
+  await fresh();
+  await keys('Old temperture note');
+  await js('const b=document.getElementById("delete");b.click();b.click()');
+  await wait(900);
+  assert.equal((await says('#list')).includes('Old'), false);
+  assert.match(await says('#list'), /is fine/);
+  assert.equal(readdirSync(join(data, 'notes')).filter((f) => readFileSync(join(data, 'notes', f), 'utf8').includes('Old')).length, 0);
+});
+
+test('opening another note does not carry a fix over to it', async () => {
+  await fresh();
+  await js('const t=document.getElementById("text");t.value="Old temperture note";t.dispatchEvent(new Event("input"));document.getElementById("new").click()');
+  await keys('Plan ');
+  await js('document.querySelectorAll("#list button")[1].click()');
+  await wait(700);
+  assert.equal(await note(), 'Old temperture note');
+});
+
 test('without the model, asking for a summary offers the download', async () => {
   await fresh();
   await keys('Call the plumber on Monday about the kitchen tap and pay him 500 rupees. ');

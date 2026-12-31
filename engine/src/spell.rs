@@ -20,8 +20,14 @@ fn vowel(c: char) -> bool {
 }
 
 /// Edit distance where the slips people make most often cost less.
-fn cost(typed: &[char], word: &[char]) -> f32 {
+///
+/// With `strict`, a wrong letter costs too much to be sure about, because that
+/// is how a word nobody listed looks ("pista" is not "pasta"). Mixed-up vowels
+/// in a long word are still fine ("definately").
+fn cost(typed: &[char], word: &[char], strict: bool) -> f32 {
     let (n, m) = (typed.len(), word.len());
+    let wrong_letter = if strict { 9.0 } else { 1.0 };
+    let wrong_vowel = if strict && n < 8 { 9.0 } else { 0.7 };
     let mut d = vec![vec![0f32; m + 1]; n + 1];
     // A letter that doubles its neighbour is easily dropped or added.
     let gap = |w: &[char], i: usize| {
@@ -47,8 +53,8 @@ fn cost(typed: &[char], word: &[char]) -> f32 {
             let swap = match () {
                 _ if a == b => 0.0,
                 _ if i == 1 && j == 1 => 1.6,
-                _ if vowel(a) && vowel(b) => 0.7,
-                _ => 1.0,
+                _ if vowel(a) && vowel(b) => wrong_vowel,
+                _ => wrong_letter,
             };
             let mut best = (d[i - 1][j - 1] + swap)
                 .min(d[i - 1][j] + gap(typed, i - 1))
@@ -75,7 +81,7 @@ pub fn guess(typed: &str, dictionary: &impl Dictionary, dialect: Dialect) -> Gue
         {
             continue;
         }
-        let mut c = cost(&chars, hit.word);
+        let mut c = cost(&chars, hit.word, false);
         if !hit.metadata.common {
             c += if hit.metadata.derived_from.is_none() {
                 0.8
@@ -93,6 +99,7 @@ pub fn guess(typed: &str, dictionary: &impl Dictionary, dialect: Dialect) -> Gue
     let sure = chars.len() >= 5
         && found.first().is_some_and(|best| {
             best.0 <= SURE_COST
+                && cost(&chars, &best.1.chars().collect::<Vec<_>>(), true) <= SURE_COST
                 && (chars.contains(&'\'') || !best.1.contains('\''))
                 && found.get(1).is_none_or(|next| next.0 - best.0 >= SURE_GAP)
         });

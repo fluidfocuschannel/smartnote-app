@@ -38,7 +38,8 @@ prefered preferred,explaination explanation,pronounciation pronunciation,
 discription description,recomend recommend,reccomend recommend,comittee committee,
 embarass embarrass,happend happened,happended happened,forword forward,
 foward forward,abotu about,aboout about,waht what,taht that,thsi this,whcih which,
-wiht with,informations information,equipments equipment,furnitures furniture,
+wiht with,thats that's,shes she's,hes he's,theyre they're,youre you're,whats what's,theyll they'll,youll you'll,weve we've,youve you've,theyve they've,itll it'll,
+informations information,equipments equipment,furnitures furniture,
 luggages luggage,childrens children`;
 const DICT = new Map(PAIRS.replace(/\n/g, '').split(',').map((p) => {
   const i = p.indexOf(' ');
@@ -49,18 +50,25 @@ for (const d of 'monday tuesday wednesday thursday friday saturday sunday januar
   DICT.set(d, d[0].toUpperCase() + d.slice(1));
 }
 
-const REPEATS = new Set('the and a an to is of in for it we on at with be are was i you will'.split(' '));
+// Words that never rightly come twice. "Come in in the morning" is fine.
+const REPEATS = new Set('the and a an to of for we at with be are was i you'.split(' '));
 const LETTER = /[A-Za-z']/;
 const JOINED = /[\p{L}\p{N}@/\\_#&.]/u;
 
 const upper = (w) => w[0].toUpperCase() + w.slice(1);
-const like = (typed, word) => (/^[A-Z]/.test(typed) ? upper(word) : word);
+function like(typed, word) {
+  if (typed.length > 1 && typed === typed.toUpperCase()) return word.toUpperCase();
+  return /^[A-Z]/.test(typed) ? upper(word) : word;
+}
+
+const SHORT = 'etc no nos rs mr mrs ms dr st vs approx dept eg ie ltd inc co corp kg g gm km cm mm ml l lb oz min mins max hr hrs sec pkt pkts qty tel ext fig vol prof incl misc est govt jan feb mar apr jun jul aug sep sept oct nov dec mon tue tues wed thu thurs fri'.replace(/ /g, '|');
+const ENDS_SHORT = new RegExp(`(?:\\b(?:${SHORT})|\\.|(?:^|[\\s.(])[a-z])\\.\\s+$`, 'i');
 
 /** True when a sentence or a line starts straight after this text. */
 function startsSentence(before) {
   if (/(^|\n)[ \t]*(?:[-*•] )?$/.test(before)) return true;
   if (!/[.!?] +$/.test(before)) return false;
-  return !/(?:\b(?:etc|no|rs|mr|mrs|ms|dr|vs|st|approx|dept|eg|ie)|(?:^|[\s.(])[a-z])\. +$/i.test(before);
+  return !ENDS_SHORT.test(before);
 }
 
 /** Certain fixes for the words that end between a and b. */
@@ -81,8 +89,8 @@ export function scan(text, a, b, skip) {
       let to = w, at = s, quiet = false;
       const known = DICT.get(low);
       // "i." and "i)" are usually "i.e." or a list number.
-      if (known && !(low === 'i' && /[.)]/.test(next))) to = like(w, known);
-      if (prev && prev.low === low && REPEATS.has(low) && /^ +$/.test(text.slice(prev.e, s)) && !skip.has(`${low} ${low}`)) {
+      if (known && w !== 'IM' && !(low === 'i' && /[.)]/.test(next))) to = like(w, known);
+      if (prev && prev.low === low && REPEATS.has(low) && (w === low || low === 'i') && /^ +$/.test(text.slice(prev.e, s)) && !skip.has(`${low} ${low}`)) {
         at = prev.s;
         to = prev.w;
       }
@@ -105,28 +113,29 @@ export function scan(text, a, b, skip) {
 const PAST = { go: 'went', come: 'came', see: 'saw', buy: 'bought', get: 'got', take: 'took', eat: 'ate', meet: 'met', give: 'gave', make: 'made', send: 'sent', tell: 'told', speak: 'spoke', write: 'wrote', pay: 'paid', leave: 'left' };
 const VERBS = Object.keys(PAST).join('|');
 // Likely mistakes that Harper misses. Each has the words before the mistake,
-// the mistake, and what it should be.
+// the mistake, and what it should be. The last part, if any, is what must not
+// come just before.
 const RULES = [
-  [/()\b(there)(?= (?:office|house|home|car|team|shop|address|number|name|bill|invoice)\b)/gi, () => 'their'],
+  [/()\b(there)(?= (?:office|house|home|car|team|shop|address|number|name|bill|invoice)\b)/gi, () => 'their', /\b(?:is|are|was|were|if|be|not|when|because)\s$/i],
   [/()\b(their)(?= (?:going|coming|not|here|waiting)\b)/gi, () => "they're"],
-  [/()\b(its)(?= (?:a|an|the|not|too|very)\b)/gi, () => "it's"],
+  [/()\b(its)(?= (?:a|an|the|not|too)\b)/gi, () => "it's"],
   [/()\b(your)(?= welcome\b(?! (?:e?mail|message|pack|letter|note|party|speech|gift|drink|kit)))/gi, () => "you're"],
   [/()\b(advice)(?= (?:me|him|us|them)\b)/gi, () => 'advise'],
   [new RegExp(`(\\b(?:yesterday|last (?:night|week|month|year)),? (?:i|we|they|he|she|you) )(${VERBS})\\b`, 'gi'), (w) => PAST[w]],
-  [new RegExp(`((?:^|[.!?\\n] ?)(?:i|we|they) )(${VERBS})(?= [^.!?\\n]{0,40}\\b(?:yesterday|last (?:night|week|month|year))\\b)`, 'gi'), (w) => PAST[w]],
+  [new RegExp(`((?:^|[.!?\\n] ?)(?:i|we|they) )(${VERBS.replace('see|', '')})(?= [^.!?\\n]{0,40}\\b(?:yesterday|last (?:night|week|month|year))\\b)`, 'gi'), (w) => PAST[w]],
   [/(\bi )(am having)(?= (?:an?|one|two|three|four|five|\d+|some) (?:elder |younger )?(?:brother|sister|son|daughter|child|kid|doubt))/gi, () => 'have'],
-  [/(\b(?:two|three|four|five|six|[2-9]|\d\d+) (?:elder |younger )?)(brother|sister|friend|son|daughter|ticket|boy|girl)(?![\w'’-])/gi, (w) => `${w}s`],
+  [/(\b(?:two|three|four|five|six|[2-9]|\d\d+) (?:elder |younger )?)(brother|sister|friend|son|daughter|ticket|boy|girl)(?=\s*(?:[.,;!?\n]|$)| (?:and|or|are|were|have|had|who|will|came|to|for|from|in|at|with)\b)/gi, (w) => `${w}s`],
   [/()\b(less)(?= (?:people|children|friends|items|days|cars)\b)/gi, () => 'fewer'],
-  [/(\blook(?:ing)? forward to )(meet|see|hear|work|visit|talk)\b/gi, (w) => `${w}ing`],
+  [/(\blook(?:ing)? forward to )(meet|see|hear|visit|talk)\b/gi, (w) => `${w}ing`],
 ];
 
 /** Likely mistakes to ask about. */
 export function likely(text, skip) {
   const out = [];
-  for (const [re, fix] of RULES) {
+  for (const [re, fix, unless] of RULES) {
     for (const m of text.matchAll(re)) {
       const s = m.index + m[1].length, from = m[2];
-      if (skip.has(from.toLowerCase())) continue;
+      if (skip.has(from.toLowerCase()) || unless?.test(text.slice(0, s))) continue;
       out.push({ s, e: s + from.length, from, to: like(from, fix(from.toLowerCase())) });
     }
   }
@@ -181,6 +190,8 @@ export function applyEdits(text, fixes, edits, caret) {
 const NUMBERS = 'zero one two three four five six seven eight nine ten eleven twelve'.split(' ');
 const TIMES = { once: '1', twice: '2', thrice: '3' };
 const DATES = /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$|^(?:january|february|april|june|july|august|september|october|november|december)$/i;
+const plainNumbers = (t) => t.replace(/(\d),(?=\d)/g, '$1');
+const parts = (n) => n.split(/\D/).map((d) => d.replace(/^0+(?=\d)/, ''));
 
 /**
  * Numbers, dates and names in an answer that its note never mentions. A small
@@ -188,7 +199,10 @@ const DATES = /^(?:mon|tues|wednes|thurs|fri|satur|sun)day$|^(?:january|february
  */
 export function notInNote(answer, note) {
   const words = new Set((note.toLowerCase().match(/[\p{L}]+/gu) || []));
-  const digits = new Set((note.match(/\d+/g) || []).map((d) => d.replace(/^0+(?=\d)/, '')));
+  note = plainNumbers(note);
+  answer = plainNumbers(answer);
+  const digits = new Set((note.match(/\d+/g) || []).flatMap(parts));
+  const whole = new Set((note.match(/\d+[.:]\d+/g) || []).map((n) => parts(n).join(':')));
   NUMBERS.forEach((w, n) => {
     if (words.has(w)) digits.add(String(n));
   });
@@ -199,7 +213,10 @@ export function notInNote(answer, note) {
   for (const m of answer.matchAll(/\d+(?:[.,:/]\d+)*|\p{L}+/gu)) {
     const w = m[0], low = w.toLowerCase();
     if (/^\d/.test(w)) {
-      if (!w.match(/\d+/g).every((d) => digits.has(d.replace(/^0+(?=\d)/, '')))) add(w);
+      // 6.40 and 6:40 are the same time, and 6:00 is the same as 6.
+      const clock = /^\d+[.:]\d+$/.test(w), ps = parts(w);
+      const ok = clock ? whole.has(ps.join(':')) || (/\D00$/.test(w) && digits.has(ps[0])) : ps.every((d) => digits.has(d));
+      if (!ok) add(w);
     } else if (words.has(low)) {
       continue;
     } else if (TIMES[low]) {
@@ -207,7 +224,7 @@ export function notInNote(answer, note) {
     } else if (NUMBERS.indexOf(low) > 1) {
       if (!digits.has(String(NUMBERS.indexOf(low)))) add(w);
     } else if (DATES.test(w)) {
-      add(w);
+      if (![3, 4, 5].some((n) => words.has(low.slice(0, n)))) add(w);
     } else if (/^\p{Lu}\p{Ll}+$/u.test(w) && !/(?:^|[.!?:]\s+|\n\s*(?:- )?|^- )$/.test(answer.slice(0, m.index))) {
       add(w);
     }
@@ -222,7 +239,7 @@ const content = (t) => new Set((t.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).
 /** The lines of the note that share the most words with a question. */
 export function linesAbout(question, note) {
   const asked = content(question);
-  const lines = note.replace(/([.!?])\s+/g, '$1\n').split(/\n+/).map((l) => l.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
+  const lines = note.replace(/[.!?]\s+/g, (m, i) => (ENDS_SHORT.test(note.slice(0, i) + m) ? m : `${m[0]}\n`)).split(/\n+/).map((l) => l.replace(/^[-*•]\s*/, '').trim()).filter(Boolean);
   const scored = lines.map((line) => [[...content(line)].filter((w) => asked.has(w)).length, line]);
   const best = Math.max(0, ...scored.map(([n]) => n));
   return best ? scored.filter(([n]) => n === best).slice(0, 2).map(([, line]) => line) : [];

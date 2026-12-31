@@ -63,6 +63,18 @@ fn places_are_right_after_an_emoji() {
 }
 
 #[test]
+fn a_word_with_a_wrong_letter_is_asked_about_not_changed() {
+    for text in [
+        "buy zista and milk",
+        "the chappar is new",
+        "a nice gulaf plant",
+    ] {
+        assert!(found("in", text, &[]).iter().all(|f| !f.2), "{text}");
+    }
+    assert_eq!(found("in", "pista, gulab, chappal and wifi", &[]), []);
+}
+
+#[test]
 fn my_words_are_never_touched() {
     assert_eq!(found("in", "The temperture is high", &["Temperture"]), []);
 }

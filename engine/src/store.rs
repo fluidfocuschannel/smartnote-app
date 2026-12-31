@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 /// Deleted notes can be brought back for this long.
@@ -27,6 +28,8 @@ pub struct Note {
 
 pub struct Store {
     dir: PathBuf,
+    /// Held while files change, so that two changes can't mix.
+    changing: Mutex<()>,
 }
 
 impl Store {
@@ -34,14 +37,29 @@ impl Store {
         for d in ["notes", "deleted"] {
             fs::create_dir_all(dir.join(d)).map_err(|e| e.to_string())?;
         }
-        let store = Self { dir: dir.into() };
+        let store = Self {
+            dir: dir.into(),
+            changing: Mutex::new(()),
+        };
         store.forget_old(SystemTime::now());
         Ok(store)
+    }
+
+    fn hold(&self) -> MutexGuard<'_, ()> {
+        self.changing.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn file(&self, folder: &str, id: &str) -> Result<PathBuf, String> {
         // The id becomes a file name, so allow nothing that could leave the folder.
         if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err("bad note id".into());
+        }
+        // Windows treats these as devices, even with an extension.
+        let low = id.to_ascii_lowercase();
+        let port = low.strip_prefix("com").or(low.strip_prefix("lpt"));
+        if ["con", "prn", "aux", "nul"].contains(&low.as_str())
+            || port.is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+        {
             return Err("bad note id".into());
         }
         Ok(self.dir.join(folder).join(format!("{id}.json")))
@@ -81,10 +99,12 @@ impl Store {
         if bytes.len() > MAX_NOTE_BYTES {
             return Err("note too large".into());
         }
+        let _held = self.hold();
         Self::write(&path, &bytes)
     }
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
+        let _held = self.hold();
         let from = self.file("notes", id)?;
         if !from.exists() {
             return Ok(()); // Never typed in, so never saved.
@@ -96,6 +116,7 @@ impl Store {
     }
 
     pub fn restore(&self, id: &str) -> Result<(), String> {
+        let _held = self.hold();
         let from = self.file("deleted", id)?;
         let to = self.file("notes", id)?;
         if !from.exists() || to.exists() {
@@ -132,6 +153,7 @@ impl Store {
         if bytes.len() > MAX_NOTE_BYTES {
             return Err("settings too large".into());
         }
+        let _held = self.hold();
         Self::write(&self.dir.join("settings.json"), &bytes)
     }
 }
@@ -195,6 +217,8 @@ mod tests {
             "a\\b",
             "C:x",
             "nul.txt",
+            "nul",
+            "COM1",
             "a.b",
             "é",
         ] {

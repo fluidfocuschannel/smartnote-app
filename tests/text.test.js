@@ -117,6 +117,37 @@ test('names and dates notes in the list', () => {
   assert.equal(when(new Date(2025, 10, 2).getTime(), now), '2 November 2025');
 });
 
+test('keeps capitals the way they were typed', () => {
+  for (const t of ['MEETING ON MONDAY ', 'SALE IN AUGUST ', 'Send me an IM later ', 'Ask IT it is down ', 'Will will call back ', 'Come in in the morning ', 'Log on on Monday ']) {
+    assert.equal(type(t), t);
+  }
+  assert.equal(type('I CANT COME '), "I CAN'T COME ");
+});
+
+test('short forms and dots do not start a sentence', () => {
+  for (const t of ['Well... maybe ', 'Acme Ltd. was paid ', 'Buy 2 kg. sugar and 1 pkt. tea ', 'A 5 min. walk ', 'On 5 Jan. we met ']) {
+    assert.equal(type(t), t);
+  }
+});
+
+test('does not ask about more correct writing', () => {
+  for (const t of ['Is there home delivery? Is there office space?', 'I see you were sick last week.', 'I got 3 friend requests and 2 ticket numbers.', 'I look forward to work tomorrow.', 'Its very existence is odd.']) {
+    assert.deepEqual(asked(t), [], t);
+  }
+});
+
+test('numbers, times and short dates count as the same when they are', () => {
+  assert.deepEqual(notInNote('Rent is 5,000 on Monday, 5 January at 6:00.', 'rent 5000 mon 5 jan 6 pm'), []);
+  assert.deepEqual(notInNote('Rent is 5000.', 'Rent is 5,000'), []);
+  assert.deepEqual(notInNote('Pressure was 150/90.', 'It was 150 over 90'), []);
+  assert.deepEqual(notInNote('Meet at 10:40.', 'Train 6.40, room 10'), ['10:40']);
+});
+
+test('quotes whole lines past a short form', () => {
+  assert.deepEqual(linesAbout('How much is the rent?', 'Rent is Rs. 500. Call home.'), ['Rent is Rs. 500.']);
+  assert.deepEqual(linesAbout('When do I meet Dr. Rao?', 'Meet Dr. Rao at 5. Buy milk.'), ['Meet Dr. Rao at 5.']);
+});
+
 test('a long note is quick to scan', () => {
   const t = 'Ravi recieved teh parcel and will call back. '.repeat(400);
   const start = performance.now();

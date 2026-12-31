@@ -12,7 +12,8 @@
     "allow-save-settings",
     "allow-model-state",
     "allow-download-model",
-    "allow-stop",
+    "allow-stop-answer",
+    "allow-stop-download",
     "allow-ask",
     "allow-on-close",
     "allow-close-now"
