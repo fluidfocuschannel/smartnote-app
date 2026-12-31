@@ -77,11 +77,18 @@ jobs:
           if ($app.HasExited) { throw "SmartNote closed by itself, code $($app.ExitCode)" }
           if (-not (Test-Path "$env:LOCALAPPDATA\io.github.fluidfocuschannel.smartnote\notes")) { throw "No notes folder" }
           Stop-Process $app
-          Start-Sleep 3
           "Installer: {0:N1} MB" -f ($setup.Length / 1MB)
       - name: Type a note in the installed app and press Correct note
         shell: pwsh
-        run: node tests/installed.js "$env:LOCALAPPDATA\SmartNote\smartnote.exe" (Get-ChildItem model-test/*.gguf).FullName
+        run: |
+          # A window left from the step before would take this one over.
+          Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force
+          # Lets the test drive the window, in case the variable is not enough.
+          $key = "HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments"
+          New-Item $key -Force | Out-Null
+          New-ItemProperty $key -Name "smartnote.exe" -Value "--remote-debugging-port=0" | Out-Null
+          Start-Sleep 3
+          node tests/installed.js "$env:LOCALAPPDATA\SmartNote\smartnote.exe" (Get-ChildItem model-test/*.gguf).FullName
       - name: Scan the installer with Microsoft Defender
         shell: pwsh
         run: |
