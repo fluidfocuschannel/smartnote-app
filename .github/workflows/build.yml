@@ -67,6 +67,17 @@ jobs:
       - run: cargo test --locked --release -p engine
       - name: Download the real model and write a summary
         run: cargo run --locked --release -p engine --example get_model -- model-test
+      - name: Install the app and open it
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*.exe
+          Start-Process $setup.FullName -ArgumentList "/S" -Wait
+          $app = Start-Process "$env:LOCALAPPDATA\SmartNote\smartnote.exe" -PassThru
+          Start-Sleep 15
+          if ($app.HasExited) { throw "SmartNote closed by itself, code $($app.ExitCode)" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\io.github.fluidfocuschannel.smartnote\notes")) { throw "No notes folder" }
+          Stop-Process $app
+          "Installer: {0:N1} MB" -f ($setup.Length / 1MB)
       - name: Scan the installer with Microsoft Defender
         shell: pwsh
         run: |

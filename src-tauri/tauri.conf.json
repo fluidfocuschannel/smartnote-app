@@ -3,7 +3,7 @@
   "productName": "SmartNote",
   "version": "0.1.0",
   "identifier": "io.github.fluidfocuschannel.smartnote",
-  "build": { "frontendDist": "../ui" },
+  "build": { "frontendDist": "../ui", "windows": { "staticVCRuntime": false } },
   "app": {
     "withGlobalTauri": true,
     "windows": [
