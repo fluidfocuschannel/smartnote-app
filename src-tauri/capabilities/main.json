@@ -1,0 +1,21 @@
+{
+  "identifier": "main",
+  "description": "Everything the SmartNote window may do. It has no general file, shell or network access.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-check",
+    "allow-notes",
+    "allow-save-note",
+    "allow-delete-note",
+    "allow-restore-note",
+    "allow-settings",
+    "allow-save-settings",
+    "allow-model-state",
+    "allow-download-model",
+    "allow-stop-answer",
+    "allow-stop-download",
+    "allow-ask",
+    "allow-on-close",
+    "allow-close-now"
+  ]
+}

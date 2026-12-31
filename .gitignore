@@ -1,0 +1,6 @@
+target/
+node_modules/
+*.gguf
+src-tauri/gen/
+src-tauri/permissions/
+model-test/

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartNote</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<nav aria-label="Notes">
+  <div class="row"><h1>SmartNote</h1><button id="new" class="main">New note</button></div>
+  <input id="search" type="search" aria-label="Search notes" placeholder="Search notes">
+  <div id="list"></div>
+</nav>
+<main>
+  <div class="tools">
+    <span id="problem" role="alert"></span>
+    <button id="copy">Copy text</button>
+    <button id="delete">Delete</button>
+    <button id="settings" aria-expanded="false">Settings</button>
+  </div>
+  <div id="scroll">
+    <div id="page">
+      <textarea id="text" aria-label="Note text" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+      <div id="mirror"></div>
+      <p id="hint">Start typing. Spelling is fixed as you go.</p>
+    </div>
+  </div>
+  <div id="bar">
+    <button data-ask="summary" class="main">Summarise</button>
+    <button data-ask="bullets" class="main">Make bullets</button>
+    <input id="question" maxlength="500" aria-label="Ask about this note" placeholder="Or ask: when is the meeting?">
+    <button id="ask">Ask</button>
+  </div>
+  <div class="foot">
+    <button id="changes" aria-expanded="false"><span id="fixed"></span><span id="unsure"></span></button>
+    <span id="deleted" role="status"></span>
+    <span class="soft">Saved on this computer</span>
+  </div>
+</main>
+<aside id="panel" hidden></aside>
+</body>
+</html>

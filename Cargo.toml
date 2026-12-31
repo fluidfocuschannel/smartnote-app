@@ -1,0 +1,14 @@
+[workspace]
+members = ["engine", "src-tauri"]
+resolver = "2"
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true
+
+# Spelling and the model are too slow to use without this.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
