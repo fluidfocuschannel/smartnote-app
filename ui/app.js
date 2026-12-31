@@ -1,0 +1,589 @@
+import { applyEdits, difference, linesAbout, notInNote, overlap, scan, shift, title, toAsk, when } from './text.js';
+
+const { invoke, Channel } = window.__TAURI__.core;
+const $ = (id) => document.getElementById(id);
+const ta = $('text');
+
+/** Builds an element. Text always goes in as text, never as HTML. */
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k in node) node[k] = v;
+    else node.setAttribute(k, v);
+  }
+  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+
+let notes = [];
+let note = null; // the open note
+let settings = { auto: true, english: 'in', dark: matchMedia('(prefers-color-scheme: dark)').matches, words: [] };
+let findings = []; // what the engine found in the open note
+let open = null; // the mark whose options are showing
+let panel = null; // 'changes', 'settings', 'answer' or nothing
+let answer = null;
+let removed = null;
+const history = new Map(); // note id -> { undo, redo }
+let lastKind = '';
+
+// ---- Saving ----
+
+const unsaved = new Set();
+let saveTimer = 0;
+
+function changed(n) {
+  n.updated = Date.now();
+  unsaved.add(n);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 300);
+}
+
+async function save() {
+  clearTimeout(saveTimer);
+  const batch = [...unsaved];
+  unsaved.clear();
+  let failed = false;
+  for (const n of batch) {
+    try {
+      await invoke('save_note', { note: n });
+    } catch {
+      unsaved.add(n);
+      failed = true;
+    }
+  }
+  $('problem').textContent = failed ? 'This note could not be saved. Check that the disk is not full.' : '';
+  if (failed) {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(save, 5000);
+  }
+  return !failed;
+}
+
+function saveSettings() {
+  invoke('save_settings', { settings }).catch(() => {
+    $('problem').textContent = 'Your settings could not be saved.';
+  });
+}
+
+// ---- Correcting ----
+
+const skip = () => new Set([...settings.words, ...note.kept].map((w) => w.toLowerCase()));
+const asks = () => toAsk(note.text, findings, skip());
+
+let checkTimer = 0;
+function checkSoon(typed) {
+  clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => check(typed), 250);
+}
+
+async function check(typed) {
+  const n = note, text = n.text;
+  let found;
+  try {
+    found = await invoke('check', { text, english: settings.english, words: [...skip()] });
+  } catch {
+    return;
+  }
+  if (note !== n || n.text !== text) return; // Typed on since; another check is coming.
+  const at = ta.selectionStart;
+  const typing = (f) => document.activeElement === ta && at > f.s && at <= f.e;
+  const sure = typed && settings.auto && !composing && ta.selectionEnd === at
+    ? found.filter((f) => f.sure && !typing(f)) : [];
+  if (sure.length) {
+    remember(sure);
+    put(applyEdits(text, n.fixes, sure, at));
+    checkSoon(false);
+  }
+  findings = found.filter((f) => !sure.includes(f) && !typing(f));
+  for (const f of [...sure].reverse()) findings = shift(findings, f.s, f.e - f.s, f.to.length);
+  render();
+}
+
+/** Keeps the current state for Ctrl+Z. `edits` are automatic fixes about to go in. */
+function remember(edits = [], caret = ta.selectionStart, before = note) {
+  const h = past();
+  h.undo.push({ text: before.text, fixes: before.fixes, caret, froms: edits.map((d) => d.from.toLowerCase()) });
+  if (h.undo.length > 300) h.undo.shift();
+  h.redo.length = 0;
+}
+
+function past() {
+  if (!history.has(note.id)) history.set(note.id, { undo: [], redo: [] });
+  return history.get(note.id);
+}
+
+function travel(from, to) {
+  const was = past()[from].pop();
+  if (!was) return;
+  past()[to].push({ text: note.text, fixes: note.fixes, caret: ta.selectionStart, froms: [] });
+  // Undoing a fix means the word was meant that way.
+  if (from === 'undo') note.kept.push(...was.froms.filter((w) => !note.kept.includes(w)));
+  findings = [];
+  lastKind = '';
+  put(was);
+  render();
+  checkSoon(false);
+}
+
+function put({ text, fixes, caret }) {
+  note.text = text;
+  note.fixes = fixes;
+  changed(note);
+  if (ta.value !== text) ta.value = text;
+  if (caret !== undefined && caret !== null) ta.setSelectionRange(caret, caret);
+}
+
+let composing = false;
+function typed() {
+  const old = note.text, now = ta.value, caret = ta.selectionStart;
+  if (old === now) return;
+  const d = difference(old, now, caret);
+  const kind = d.gone ? 'delete' : /^[\p{L}\p{N}']+$/u.test(d.added) ? 'letters' : 'gap';
+  if (kind === 'gap' || kind !== lastKind) remember([], d.at + d.gone);
+  lastKind = kind;
+  let fixes = shift(note.fixes, d.at, d.gone, d.added.length);
+  if (/^[A-Za-z']/.test(d.added)) fixes = fixes.filter((f) => f.e !== d.at); // typing on into a fixed word
+  findings = shift(findings, d.at, d.gone, d.added.length);
+  let next = { text: now, fixes, caret };
+  if (settings.auto && !composing && /[^A-Za-z']/.test(d.added)) {
+    const edits = scan(now, d.at, d.at + d.added.length, skip());
+    if (edits.length) {
+      remember(edits, caret, next);
+      for (const e of [...edits].reverse()) findings = shift(findings, e.s, e.e - e.s, e.to.length);
+      next = applyEdits(now, fixes, edits, caret);
+    }
+  }
+  open = null;
+  removed = null;
+  put(next);
+  render();
+  checkSoon(true);
+}
+
+function takeAsk(c) {
+  remember();
+  findings = shift(findings, c.s, c.e - c.s, c.to.length);
+  put({ ...applyEdits(note.text, note.fixes, [c], ta.selectionStart) });
+  after();
+}
+
+function keepAsk(c) {
+  note.kept.push(c.from.toLowerCase());
+  changed(note);
+  after();
+}
+
+function putBack(f, never) {
+  remember();
+  const back = applyEdits(note.text, note.fixes.filter((x) => x.id !== f.id), [{ s: f.s, e: f.e, from: f.to, to: f.from }], ta.selectionStart);
+  back.fixes = back.fixes.filter((x) => !(x.s === f.s && x.to === f.from));
+  findings = shift(findings, f.s, f.e - f.s, f.from.length);
+  const word = f.from.toLowerCase();
+  if (never) {
+    if (!settings.words.some((w) => w.toLowerCase() === word)) settings.words.push(f.from);
+    saveSettings();
+  } else if (!note.kept.includes(word)) {
+    note.kept.push(word);
+  }
+  put(back);
+  after();
+}
+
+function after() {
+  open = null;
+  lastKind = '';
+  render();
+  checkSoon(false);
+}
+
+// ---- Notes ----
+
+function openNote(n) {
+  if (note && !note.text && !unsaved.has(note) && note !== n) notes = notes.filter((x) => x !== note);
+  if (answer) stopAnswer();
+  note = n;
+  findings = [];
+  open = null;
+  lastKind = '';
+  if (panel === 'answer') panel = null;
+  ta.value = n.text;
+  ta.setSelectionRange(n.text.length, n.text.length);
+  $('scroll').scrollTop = 0;
+  render();
+  check(false);
+}
+
+function newNote() {
+  const blank = notes.find((n) => !n.text);
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const n = blank || { id, updated: Date.now(), text: '', fixes: [], kept: [] };
+  if (!blank) notes.unshift(n);
+  $('search').value = '';
+  removed = null;
+  openNote(n);
+  ta.focus();
+}
+
+async function deleteNote() {
+  const n = note;
+  await save();
+  try {
+    await invoke('delete_note', { id: n.id });
+  } catch {
+    $('problem').textContent = 'This note could not be deleted.';
+    return;
+  }
+  const at = notes.indexOf(n);
+  notes = notes.filter((x) => x !== n);
+  if (notes.length) openNote(notes[Math.min(at, notes.length - 1)]);
+  else newNote();
+  removed = n.text ? n : null;
+  render();
+}
+
+async function bringBack() {
+  const n = removed;
+  try {
+    await invoke('restore_note', { id: n.id });
+  } catch {
+    $('problem').textContent = 'This note could not be brought back.';
+    return;
+  }
+  removed = null;
+  notes.push(n);
+  notes.sort((a, b) => b.updated - a.updated);
+  openNote(n);
+}
+
+// ---- Answers from SmolLM2 ----
+
+function stopAnswer() {
+  answer = null;
+  invoke('stop').catch(() => {});
+}
+
+async function startAnswer(kind, question = '', tries = 0) {
+  if (answer && answer.state !== 'done') stopAnswer();
+  const mine = answer = { kind, question, tries, note, state: 'working', text: '' };
+  panel = 'answer';
+  open = null;
+  render();
+  const model = await invoke('model_state');
+  if (answer !== mine) return;
+  if (!model.supported) return failAnswer(mine, "This computer's processor is too old to run the language model. Spelling fixes still work.");
+  if (!model.ready) {
+    mine.state = 'setup';
+    return render();
+  }
+  const text = note.text;
+  try {
+    const out = await invoke('ask', { kind, note: text, question, tries });
+    if (answer !== mine) return;
+    mine.text = out;
+    mine.odd = notInNote(out, `${text}\n${question}`);
+    mine.lines = kind === 'ask' ? linesAbout(question, text) : [];
+    mine.state = out ? 'done' : 'failed';
+    mine.message = 'SmolLM2 had no answer for this note.';
+    render();
+  } catch (e) {
+    if (answer !== mine || e === 'stopped') return;
+    failAnswer(mine, e === 'too long' ? 'This note is too long for SmolLM2. It reads about four pages at most.' : 'SmolLM2 could not run on this computer. Close some other apps and try again.');
+  }
+}
+
+function failAnswer(mine, message) {
+  mine.state = 'failed';
+  mine.message = message;
+  render();
+}
+
+async function download() {
+  const mine = answer;
+  mine.state = 'downloading';
+  mine.done = 0;
+  mine.total = null;
+  const progress = new Channel();
+  progress.onmessage = ([done, total]) => {
+    if (answer !== mine || mine.state !== 'downloading') return;
+    mine.done = done;
+    mine.total = total;
+    showProgress();
+  };
+  render();
+  try {
+    await invoke('download_model', { progress });
+    if (answer === mine) startAnswer(mine.kind, mine.question);
+  } catch (e) {
+    if (answer !== mine) return;
+    const why = String(e);
+    failAnswer(mine, why.startsWith('fingerprint') || why.startsWith('file is') ? 'The download was not the file we expected, so it was thrown away. Please try again.'
+      : why.startsWith('disk') ? 'There is not enough space on the disk for the download.'
+        : why.startsWith('already') ? 'The download is still stopping. Try again in a moment.'
+          : 'The download stopped. Check your internet connection and try again. It carries on from where it was.');
+  }
+}
+
+function showProgress() {
+  const mb = (n) => Math.round(n / 1e6);
+  const bar = $('got'), label = $('gotText');
+  if (!bar) return;
+  if (answer.total) bar.value = answer.done / answer.total;
+  label.textContent = answer.total ? `${mb(answer.done)} of ${mb(answer.total)} MB` : `${mb(answer.done)} MB`;
+}
+
+function addAnswer() {
+  if (answer.note !== note) return;
+  remember();
+  const text = `${note.text.replace(/\s+$/, '')}\n\n${answer.text}\n`;
+  answer = null;
+  panel = null;
+  put({ text, fixes: note.fixes.filter((f) => f.e <= text.length), caret: text.length });
+  after();
+  ta.focus();
+  $('scroll').scrollTop = $('scroll').scrollHeight;
+}
+
+// ---- Drawing ----
+
+let seen = new Set(); // fixes already drawn, so only new ones flash
+
+function render() {
+  renderList();
+  renderText();
+  const waiting = asks();
+  $('fixed').textContent = `${note.fixes.length} fixed`;
+  $('unsure').textContent = waiting.length ? `${waiting.length} to check` : '';
+  $('unsure').hidden = !waiting.length;
+  $('bar').hidden = note.text.trim().split(/\s+/).length < 6;
+  $('deleted').replaceChildren(...(removed ? ['Note deleted ', el('button', { className: 'main', onclick: bringBack }, 'Bring it back')] : []));
+  renderPanel(waiting);
+}
+
+function renderList() {
+  const q = $('search').value.trim().toLowerCase();
+  const shown = notes.filter((n) => n.text.toLowerCase().includes(q));
+  $('list').replaceChildren(...shown.map((n) => el('button', { 'aria-current': String(n === note), onclick: () => n !== note && openNote(n) },
+    el('b', {}, title(n.text)), el('span', { className: 'soft' }, when(n.updated)))));
+  if (!shown.length) $('list').append(el('p', { className: 'soft' }, 'No notes match your search.'));
+}
+
+function renderText() {
+  const waiting = asks();
+  const marks = waiting.map((c) => ({ ...c, ask: true }))
+    .concat(note.fixes.filter((f) => !f.quiet && !waiting.some((c) => overlap(c, f))))
+    .sort((a, b) => a.s - b.s);
+  const parts = [];
+  let at = 0;
+  for (const m of marks) {
+    if (m.s < at) continue;
+    parts.push(note.text.slice(at, m.s));
+    const fresh = !m.ask && !seen.has(m.id);
+    const span = el('span', { className: `mark${m.ask ? ' ask' : ''}${fresh ? ' fresh' : ''}` }, note.text.slice(m.s, m.e));
+    if (open?.id === m.id) span.append(options(m));
+    if (fresh) setTimeout(() => seen.add(m.id), 1600);
+    parts.push(span);
+    at = m.e;
+  }
+  // The last line needs something in it to have a height.
+  parts.push(`${note.text.slice(at)}\u200b`);
+  $('mirror').replaceChildren(...parts);
+  $('hint').hidden = !!note.text;
+}
+
+function options(m) {
+  const [say, main, other] = m.ask
+    ? [`Did you mean “${m.to}”?`, [`Change to “${m.to}”`, () => takeAsk(m)], [`Keep “${m.from}”`, () => keepAsk(m)]]
+    : [`You typed “${m.from}”.`, ['Put it back', () => putBack(m, false)], ['Never change this word', () => putBack(m, true)]];
+  const button = ([label, act], className) => el('button', { className, onclick: () => { act(); ta.focus(); } }, label);
+  return el('span', { className: `pop${open.flip ? ' flip' : ''}`, role: 'group', 'aria-label': 'Word options' },
+    el('span', {}, say), button(main, 'main'), button(other, ''));
+}
+
+function heading(text) {
+  return el('div', { className: 'row' }, el('h2', {}, text), el('button', { className: 'link', onclick: closePanel }, 'Close'));
+}
+
+function closePanel() {
+  if (panel === 'answer') stopAnswer();
+  panel = null;
+  render();
+}
+
+let drawn = '';
+function renderPanel(waiting) {
+  $('changes').setAttribute('aria-expanded', panel === 'changes');
+  $('settings').setAttribute('aria-expanded', panel === 'settings');
+  $('panel').hidden = !panel;
+  $('panel').setAttribute('aria-label', { changes: 'Changes in this note', settings: 'Settings', answer: 'Answer' }[panel] || '');
+  // Settings hold a half-typed word, so redraw them only when they change.
+  const key = panel === 'settings' ? JSON.stringify(settings) : '';
+  if (key && key === drawn) return;
+  drawn = key;
+  $('panel').replaceChildren(...(panel === 'changes' ? changesPanel(waiting) : panel === 'settings' ? settingsPanel() : panel === 'answer' && answer ? answerPanel() : []));
+  if (answer?.state === 'downloading') showProgress();
+}
+
+function changesPanel(waiting) {
+  const item = (from, to, label, about, act) => el('div', { className: 'item' },
+    el('div', {}, el('div', { className: 'soft' }, `You typed “${from}”`), el('b', {}, to)),
+    el('button', { 'aria-label': about, onclick: act }, label));
+  const items = [
+    ...waiting.map((c) => item(c.from, `Did you mean “${c.to}”?`, 'Change', `Change ${c.from} to ${c.to}`, () => takeAsk(c))),
+    ...note.fixes.map((f) => item(f.from, f.to, 'Put back', `Put back ${f.from}`, () => putBack(f, false))),
+  ];
+  return [heading('Changes'), ...(items.length ? items : [el('p', { className: 'soft' }, 'Nothing has been changed yet.')])];
+}
+
+function settingsPanel() {
+  const set = (patch) => {
+    Object.assign(settings, patch);
+    dress();
+    saveSettings();
+    render();
+    checkSoon(false);
+  };
+  const toggle = (label, key) => el('label', { className: 'switch' }, label,
+    el('input', { type: 'checkbox', checked: settings[key], onchange: (e) => set({ [key]: e.target.checked }) }));
+  const english = el('select', { onchange: (e) => set({ english: e.target.value }) },
+    ...[['in', 'Indian (colour)'], ['gb', 'British (colour)'], ['us', 'American (color)']].map(([value, name]) => el('option', { value, selected: settings.english === value }, name)));
+  const draft = el('input', { 'aria-label': 'Add a word', placeholder: 'Add a word', maxLength: 60 });
+  const add = () => {
+    const w = draft.value.trim();
+    if (!w) return;
+    set({ words: settings.words.some((x) => x.toLowerCase() === w.toLowerCase()) ? settings.words : [...settings.words, w] });
+    $('panel').querySelector('[placeholder="Add a word"]').focus();
+  };
+  draft.onkeydown = (e) => e.key === 'Enter' && add();
+  draft.className = 'grow';
+  return [
+    heading('Settings'),
+    toggle('Fix mistakes as I type', 'auto'),
+    toggle('Dark screen', 'dark'),
+    el('label', { className: 'pick' }, 'English', english),
+    el('div', { className: 'words' }, el('h3', {}, 'My words'),
+      el('p', { className: 'soft' }, 'Names and words SmartNote should never change.'),
+      el('div', { className: 'row' }, draft, el('button', { onclick: add }, 'Add')),
+      ...settings.words.map((w) => el('div', { className: 'item' }, el('div', {}, w),
+        el('button', { className: 'link', 'aria-label': `Remove ${w}`, onclick: () => set({ words: settings.words.filter((x) => x !== w) }) }, 'Remove')))),
+  ];
+}
+
+function answerPanel() {
+  const a = answer;
+  const p = (text, className = '', more = {}) => el('p', { className, ...more }, text);
+  const again = el('button', { onclick: () => startAnswer(a.kind, a.question, a.tries + 1) }, 'Try again');
+  const top = heading(a.kind === 'summary' ? 'Summary' : a.kind === 'bullets' ? 'Bullets' : a.question);
+  if (a.state === 'setup') {
+    return [top,
+      p('Summaries and bullets need a small language model. It downloads once, then works without internet. Your notes stay on this computer.'),
+      p('SmolLM2, about 271 MB', 'soft'),
+      el('button', { className: 'main', onclick: download }, 'Download and continue'),
+      p('Spelling fixes keep working without it.', 'soft')];
+  }
+  if (a.state === 'downloading') {
+    return [top, p('Downloading SmolLM2. You can keep typing.', '', { role: 'status' }), el('progress', { id: 'got', max: 1 }), el('p', { id: 'gotText', className: 'soft' }),
+      el('button', { onclick: closePanel }, 'Stop')];
+  }
+  if (a.state === 'working') {
+    return [top, p('Reading your note. This can take a few seconds.', 'soft', { role: 'status' }), el('button', { onclick: closePanel }, 'Stop')];
+  }
+  if (a.state === 'failed') return [top, p(a.message, 'warn', { role: 'status' }), again];
+  const found = a.lines.length ? [el('h3', {}, 'From your note'), ...a.lines.map((l) => p(l, 'quote'))] : [];
+  const odd = a.odd.map((w) => `“${w}”`).join(', ');
+  // An answer with made-up details is worse than none.
+  if (a.kind === 'ask' && odd) {
+    return [top, p(`SmolLM2's answer had ${odd}, which is not in your note, so it is not shown.`, 'warn', { role: 'status' }), ...found, again];
+  }
+  return [top, ...found,
+    a.kind === 'ask' && el('h3', {}, "SmolLM2's answer"),
+    el('div', { className: 'answer', role: 'status' }, a.text),
+    odd && p(`Not in your note: ${odd}. Check this before you use it.`, 'warn'),
+    el('div', { className: 'buttons' }, el('button', { className: 'main', onclick: addAnswer }, 'Add to note'), again),
+    p('SmolLM2 is small and can get things wrong. Check names, dates and amounts.', 'soft')].filter(Boolean);
+}
+
+function dress() {
+  document.documentElement.toggleAttribute('data-dark', !!settings.dark);
+}
+
+// ---- Listening ----
+
+ta.addEventListener('compositionstart', () => { composing = true; });
+ta.addEventListener('compositionend', () => { composing = false; typed(); });
+ta.addEventListener('input', typed);
+ta.addEventListener('keydown', (e) => {
+  const key = e.key.toLowerCase();
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
+    e.preventDefault();
+    if (key === 'y' || e.shiftKey) travel('redo', 'undo');
+    else travel('undo', 'redo');
+  }
+});
+ta.addEventListener('click', (e) => {
+  const at = ta.selectionStart;
+  if (ta.selectionEnd !== at) return;
+  const waiting = asks();
+  const hit = waiting.concat(note.fixes.filter((f) => !f.quiet)).find((f) => at >= f.s && at <= f.e);
+  const box = ta.getBoundingClientRect();
+  open = hit ? { id: hit.id, flip: e.clientX - box.left > box.width - 290 } : null;
+  renderText();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if (open) {
+    open = null;
+    renderText();
+  } else if (panel) closePanel();
+});
+const toggle = (name) => () => {
+  if (panel === 'answer') stopAnswer();
+  panel = panel === name ? null : name;
+  open = null;
+  render();
+};
+$('changes').onclick = toggle('changes');
+$('settings').onclick = toggle('settings');
+$('new').onclick = newNote;
+$('delete').onclick = deleteNote;
+$('search').oninput = renderList;
+$('copy').onclick = async () => {
+  let ok = true;
+  try {
+    await navigator.clipboard.writeText(note.text);
+  } catch {
+    ok = false;
+  }
+  $('copy').textContent = ok ? 'Copied' : 'Press Ctrl+C';
+  if (!ok) {
+    ta.focus();
+    ta.select();
+  }
+  setTimeout(() => { $('copy').textContent = 'Copy text'; }, 1800);
+};
+for (const b of document.querySelectorAll('[data-ask]')) b.onclick = () => startAnswer(b.dataset.ask);
+const askNow = () => $('question').value.trim() && startAnswer('ask', $('question').value.trim());
+$('ask').onclick = askNow;
+$('question').onkeydown = (e) => e.key === 'Enter' && askNow();
+window.addEventListener('blur', save);
+
+// ---- Starting ----
+
+const closing = new Channel();
+closing.onmessage = async () => {
+  await save();
+  invoke('close_now');
+};
+
+async function start() {
+  const kept = await invoke('settings');
+  if (kept && typeof kept === 'object') settings = { ...settings, ...kept };
+  if (!Array.isArray(settings.words)) settings.words = [];
+  dress();
+  notes = (await invoke('notes')).map((n) => ({ ...n, fixes: Array.isArray(n.fixes) ? n.fixes : [] }));
+  seen = new Set(notes.flatMap((n) => n.fixes.map((f) => f.id)));
+  await invoke('on_close', { channel: closing });
+  if (notes.length) openNote(notes[0]);
+  else newNote();
+  ta.focus();
+}
+start().catch(() => { $('problem').textContent = 'Your notes could not be opened. Close SmartNote and start it again.'; });

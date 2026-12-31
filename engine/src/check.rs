@@ -1,0 +1,179 @@
+//! Finds spelling and grammar mistakes in a note.
+use crate::spell;
+use harper_core::linting::{LintGroup, LintKind, Linter, Suggestion};
+use harper_core::spell::{Dictionary, FstDictionary};
+use harper_core::{remove_overlaps, Dialect, Document};
+use serde::Serialize;
+use std::sync::Arc;
+
+/// Everyday Indian words written in English letters. They are not mistakes.
+const LOCAL_WORDS: &str = include_str!("local_words.txt");
+
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Finding {
+    /// Start and end in UTF-16 units, which is how the note editor counts.
+    pub s: usize,
+    pub e: usize,
+    pub from: String,
+    pub to: String,
+    /// Put in without asking. Only ever set for spelling.
+    pub sure: bool,
+}
+
+pub struct Checker {
+    dictionary: Arc<FstDictionary>,
+    linter: LintGroup,
+    dialect: Dialect,
+}
+
+pub fn dialect(english: &str) -> Dialect {
+    match english {
+        "us" => Dialect::American,
+        "gb" => Dialect::British,
+        _ => Dialect::Indian,
+    }
+}
+
+/// True for part of a code, an address or a link, such as "teh" in "teh_file".
+fn joined(chars: &[char], s: usize, e: usize) -> bool {
+    let odd = |c: &char| c.is_alphanumeric() || "@/\\_#&".contains(*c);
+    let before = &chars[..s];
+    let after = &chars[e..];
+    before.last().is_some_and(odd)
+        || after.first().is_some_and(odd)
+        || matches!(after, ['.', c, ..] if odd(c))
+        || matches!(before, [.., c, '.'] if odd(c))
+}
+
+impl Checker {
+    pub fn new(english: &str) -> Self {
+        let dictionary = FstDictionary::curated();
+        let dialect = dialect(english);
+        let mut linter = LintGroup::new_curated(dictionary.clone(), dialect);
+        // Spelling goes through spell::guess instead.
+        linter.config.set_rule_enabled("SpellCheck", false);
+        Self {
+            dictionary,
+            linter,
+            dialect,
+        }
+    }
+
+    /// `my_words` are left alone whatever their case.
+    pub fn check(&mut self, text: &str, my_words: &[String]) -> Vec<Finding> {
+        let document = Document::new_plain_english(text, &self.dictionary);
+        let chars = document.get_source();
+        // utf16[i] is where character i starts in the editor's own counting.
+        let mut utf16 = Vec::with_capacity(chars.len() + 1);
+        let mut at = 0;
+        for c in chars {
+            utf16.push(at);
+            at += c.len_utf16();
+        }
+        utf16.push(at);
+        let text_of = |s: usize, e: usize| chars[s..e].iter().collect::<String>();
+        let mine: Vec<String> = my_words.iter().map(|w| w.to_lowercase()).collect();
+
+        let mut out: Vec<Finding> = Vec::new();
+        for token in document.tokens().filter(|t| t.kind.is_word()) {
+            let (s, e) = (token.span.start, token.span.end);
+            let word = &chars[s..e];
+            let from = text_of(s, e);
+            let low = from.to_lowercase();
+            // A capital letter or a non-English letter means a name or another
+            // language.
+            if word.len() < 3
+                || !word
+                    .iter()
+                    .all(|c| c.is_ascii_lowercase() || "'’".contains(*c))
+                || joined(chars, s, e)
+                || mine.contains(&low)
+                || LOCAL_WORDS.split_whitespace().any(|w| w == low)
+            {
+                continue;
+            }
+            let plain = low.replace('’', "'");
+            if self
+                .dictionary
+                .get_word_metadata_str(&plain)
+                .is_some_and(|m| m.dialects.is_dialect_enabled(self.dialect))
+            {
+                continue;
+            }
+            let guess = spell::guess(&plain, &self.dictionary, self.dialect);
+            if let Some(to) = guess.words.into_iter().next() {
+                out.push(Finding {
+                    s: utf16[s],
+                    e: utf16[e],
+                    from,
+                    to,
+                    sure: guess.sure,
+                });
+            }
+        }
+
+        let mut lints = self.linter.lint(&document);
+        lints.retain(|l| {
+            matches!(
+                l.lint_kind,
+                LintKind::Agreement
+                    | LintKind::BoundaryError
+                    | LintKind::Eggcorn
+                    | LintKind::Grammar
+                    | LintKind::Malapropism
+                    | LintKind::Repetition
+                    | LintKind::Typo
+                    | LintKind::Usage
+                    | LintKind::WordChoice
+            ) && !l.suggestions.is_empty()
+        });
+        remove_overlaps(&mut lints);
+        for lint in lints {
+            let (mut s, mut e) = (lint.span.start, lint.span.end);
+            let from = text_of(s, e);
+            let mut to = match &lint.suggestions[0] {
+                Suggestion::ReplaceWith(new) => new.iter().collect(),
+                Suggestion::InsertAfter(new) => from.clone() + &new.iter().collect::<String>(),
+                Suggestion::Remove => String::new(),
+            };
+            if to.is_empty() {
+                // Take a space with the word, so that no double space is left.
+                if s > 0 && chars[s - 1] == ' ' {
+                    s -= 1;
+                } else if chars.get(e) == Some(&' ') {
+                    e += 1;
+                }
+                // Show the word before it, so the person sees what is left.
+                while s > 0 && chars[s - 1].is_alphanumeric() {
+                    s -= 1;
+                    to.insert(0, chars[s]);
+                }
+            }
+            let from = text_of(s, e);
+            if joined(chars, s, e) {
+                continue;
+            }
+            let finding = Finding {
+                s: utf16[s],
+                e: utf16[e],
+                from,
+                to,
+                sure: false,
+            };
+            let clash = |o: &Finding| o.s < finding.e && finding.s < o.e;
+            if finding.from != finding.to
+                && !finding.to.trim().is_empty()
+                && !finding.from.contains('\n')
+                && !out.iter().any(clash)
+                && !finding
+                    .from
+                    .split_whitespace()
+                    .any(|w| mine.contains(&w.to_lowercase()))
+            {
+                out.push(finding);
+            }
+        }
+        out.sort_by_key(|f| f.s);
+        out
+    }
+}

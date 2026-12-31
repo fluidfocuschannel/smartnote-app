@@ -1,0 +1,14 @@
+# llama.cpp is compiled for processors with AVX2 (most made since 2013). The
+# app itself is not, so it still opens on older ones: engine::llm::supported()
+# is checked before any model code runs.
+[env]
+GGML_SSE42 = "ON"
+GGML_AVX = "ON"
+GGML_AVX2 = "ON"
+GGML_FMA = "ON"
+GGML_F16C = "ON"
+GGML_BMI2 = "ON"
+
+# Without this, Windows users would need the Visual C++ runtime installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
