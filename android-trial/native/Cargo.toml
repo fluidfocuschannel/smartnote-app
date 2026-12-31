@@ -1,0 +1,28 @@
+[package]
+name = "trial"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# Kept apart from the desktop app, so neither can break the other.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# One fixed version of the correction engine from pull request 2.
+engine = { git = "https://github.com/fluidfocuschannel/smartnote-app", rev = "6088f6c41d68161778a75ae6730879b5ae5dab0f" }
+jni = "0.22"
+# Puts the C++ library inside ours, since Android has none for apps to use.
+llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["static-stdcxx"] }
+# The engine's own download code needs OpenSSL, which Android does not offer.
+# The trial downloads with Android's own web code, so this is only for linking.
+openssl = { version = "0.10", features = ["vendored"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 4
+strip = true

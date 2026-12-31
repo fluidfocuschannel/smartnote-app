@@ -1,0 +1,10 @@
+[env]
+# For phones: the quick number instructions most have had since about 2019. The
+# app checks for them before it runs the model.
+GGML_CPU_ARM_ARCH = "armv8.2-a+dotprod+fp16"
+# For the emulator: undo the desktop app's settings.
+GGML_AVX = "OFF"
+GGML_AVX2 = "OFF"
+GGML_FMA = "OFF"
+GGML_F16C = "OFF"
+GGML_BMI2 = "OFF"
