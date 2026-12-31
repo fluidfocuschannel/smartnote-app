@@ -153,6 +153,39 @@ fn settle(
     })
 }
 
+/// Corrects one sentence while the person types on. Gives up at once when the
+/// model is busy, and stops when it is wanted for something else.
+#[tauri::command(async)]
+fn suggest(
+    handle: AppHandle,
+    app: State<App>,
+    before: String,
+    sentence: String,
+    english: String,
+    words: Vec<String>,
+) -> Result<String, String> {
+    if !llm::supported() || !app.model_file.exists() {
+        return Err("no model".into());
+    }
+    let Ok(slot) = app.llm.try_lock() else {
+        return Err("busy".into());
+    };
+    let go_on = || app.waiting.load(Ordering::SeqCst) == 0;
+    with_model(&handle, slot, |model| {
+        let spelt = app.with_checker(&english, |checker| {
+            let mut settled = lock(&app.settled);
+            correct::spelling(checker, model, &mut settled, &sentence, &words, go_on)
+        })?;
+        let better = correct::grammar(model, &before, &spelt, |_, _| go_on())?;
+        // An answer that was cut short is no use.
+        if go_on() {
+            Ok(better)
+        } else {
+            Err("busy".into())
+        }
+    })
+}
+
 /// Corrects the whole note, one sentence at a time.
 #[tauri::command(async)]
 fn correct(
@@ -173,7 +206,7 @@ fn correct(
             correct::spelling(checker, model, &mut settled, &note, &words, go_on)
         })?;
         let mut last = None;
-        correct::grammar(model, &spelt, |done, total| {
+        correct::grammar(model, "", &spelt, |done, total| {
             if last.replace(done) != Some(done) {
                 let _ = progress.send((done, total));
             }
@@ -383,6 +416,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             check,
             settle,
+            suggest,
             correct,
             notes,
             save_note,

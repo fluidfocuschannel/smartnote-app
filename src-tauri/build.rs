@@ -4,6 +4,7 @@ fn main() {
     let commands = &[
         "check",
         "settle",
+        "suggest",
         "correct",
         "notes",
         "save_note",

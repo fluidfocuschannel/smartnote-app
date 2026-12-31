@@ -59,6 +59,11 @@ main { flex: 1; min-width: 0; background: var(--paper); display: flex; flex-dire
 .pop.flip { left: auto; right: 0 }
 .pop button { white-space: normal; overflow-wrap: anywhere }
 
+#suggestion { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 20px 10px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--green) }
+#suggestion[hidden] { display: none }
+#suggestion p { flex: 1 1 260px; margin: 0; max-height: 84px; overflow: auto; overflow-wrap: anywhere }
+#suggestion .buttons { margin: 0 }
+kbd { font: inherit; font-size: 13px; font-weight: 400; opacity: .8 }
 #bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 20px 10px; padding: 10px; border-radius: 12px; background: var(--bg) }
 #question { flex: 1 1 180px }
 .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 20px; border-top: 1px solid var(--line) }
@@ -72,7 +77,7 @@ aside { flex: 0 0 310px; min-width: 0; padding: 20px; overflow-y: auto; display:
 .item > div { min-width: 0; overflow-wrap: anywhere }
 .grow { flex: 1 }
 .answer { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 18px; line-height: 28px; user-select: text }
-.answer mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px var(--green); text-underline-offset: 5px }
+.answer mark, #suggestion mark { background: none; color: inherit; font-weight: 700; text-decoration: underline 2px var(--green); text-underline-offset: 5px }
 .warn { padding: 10px 12px; border-radius: 8px; background: var(--askbg) }
 .quote { padding: 10px 12px; border-radius: 8px; background: var(--paper); overflow-wrap: anywhere }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px }

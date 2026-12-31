@@ -16,7 +16,7 @@ fn main() {
             || true,
         )
         .unwrap();
-        let out = engine::correct::grammar(&llm, &spelt, |_, _| true).unwrap();
+        let out = engine::correct::grammar(&llm, "", &spelt, |_, _| true).unwrap();
         let took = start.elapsed().as_secs_f32();
         println!("< {line}\n> {out} [{took:.1}s]");
     }

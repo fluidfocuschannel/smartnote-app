@@ -15,7 +15,7 @@ const model = process.env.SMARTNOTE_MODEL;
 const shots = process.env.SMARTNOTE_SHOTS;
 const home = mkdtempSync(join(tmpdir(), 'smartnote-'));
 const data = join(home, 'io.github.fluidfocuschannel.smartnote');
-const KEY = { ctrl: '\uE009', left: '\uE012', back: '\uE003', enter: '\uE007', esc: '\uE00C' };
+const KEY = { ctrl: '\uE009', left: '\uE012', back: '\uE003', enter: '\uE007', esc: '\uE00C', tab: '\uE004' };
 const ELEMENT = 'element-6066-11e4-a52e-4f735466cecf';
 let driver, session;
 
@@ -283,4 +283,43 @@ test('Correct note says so when it finds nothing', { skip: !model }, async () =>
   await keys('The bank opens at ten and closes at four. ');
   await button('Correct note');
   await until('the message', async () => (await says('#panel')).includes('did not find any mistakes'), 60000);
+});
+
+const idea = () => says('#suggestion p');
+const suggested = (want) => until(`the suggestion ${want}`, async () => (await idea()) === want, 30000).catch(async (e) => assert.fail(`${e.message}, had ${await idea()} for ${await note()}`));
+
+test('a finished sentence gets a better version, and Tab uses it', { skip: !model }, async () => {
+  await fresh();
+  await keys('I have to go to the railway station to catch a tran. ');
+  await suggested('I have to go to the railway station to catch a train.');
+  await shot('suggestion');
+  assert.match(await note(), /a tran\. $/);
+  // Typing on leaves it there, and Tab changes only that sentence.
+  await keys('It leaves at six');
+  await keys(KEY.tab);
+  await becomes('I have to go to the railway station to catch a train. It leaves at six');
+  assert.equal(await js('return document.getElementById("suggestion").hidden'), true);
+  assert.equal(await js('return document.activeElement.id'), 'text');
+  await keys(' pm');
+  assert.match(await note(), /six pm$/);
+});
+
+test('Esc ignores a suggestion for good, and a pause is enough to get one', { skip: !model }, async () => {
+  await fresh();
+  await keys('She have to pay the rent for my flat');
+  await suggested('She has to pay the rent for my flat');
+  await keys(KEY.esc);
+  assert.equal(await js('return document.getElementById("suggestion").hidden'), true);
+  await wait(4000);
+  assert.equal(await js('return document.getElementById("suggestion").hidden'), true);
+  assert.equal(await note(), 'She have to pay the rent for my flat');
+});
+
+test('correct sentences get no suggestion, and Tab moves on as usual', { skip: !model }, async () => {
+  await fresh();
+  await keys('The doctor said she could go home tomorrow. Buy milk, eggs and bread on the way. ');
+  await wait(9000);
+  assert.equal(await idea(), '');
+  await keys(KEY.tab);
+  assert.notEqual(await js('return document.activeElement.id'), 'text');
 });

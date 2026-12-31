@@ -1,4 +1,4 @@
-import { applyEdits, difference, likely, linesAbout, notInNote, overlap, scan, shift, title, toAsk, when, wordEdits } from './text.js';
+import { applyEdits, betterWords, difference, likely, linesAbout, notInNote, overlap, scan, sentences, shift, title, toAsk, when, wordEdits } from './text.js';
 
 const { invoke, Channel } = window.__TAURI__.core;
 const $ = (id) => document.getElementById(id);
@@ -17,7 +17,7 @@ function el(tag, props = {}, ...children) {
 
 let notes = [];
 let note = null; // the open note
-let settings = { auto: true, english: 'in', dark: matchMedia('(prefers-color-scheme: dark)').matches, words: [] };
+let settings = { auto: true, suggest: true, english: 'in', dark: matchMedia('(prefers-color-scheme: dark)').matches, words: [] };
 let findings = []; // what the engine found in the open note
 let open = null; // the mark whose options are showing
 let panel = null; // 'changes', 'settings', 'answer' or nothing
@@ -97,10 +97,14 @@ async function check(typed) {
     return;
   }
   if (deleting || correcting() || note !== n || n.text !== text) return; // Typed on since; another check is coming.
-  findings = found.filter((f) => !typing(f));
+  const ideas = findings.filter((f) => f.idea);
+  findings = ideas.concat(found.filter((f) => !typing(f) && !ideas.some((x) => overlap(x, f))));
   if (typed) putSure();
   render();
-  if (typed) settle();
+  if (typed) {
+    await settle();
+    suggest(false);
+  }
 }
 
 /** True while the caret is still in the word. */
@@ -149,6 +153,92 @@ async function settle() {
   putSure();
   render();
   if (n.text !== text) checkSoon(true);
+}
+
+// Sentences SmolLM2 has been through, or that were there when the note was
+// opened. Only what the person types is worth its time.
+const read = new Set();
+const readAll = () => sentences(note.text).forEach((x) => read.add(x.text));
+let suggesting = false;
+let pauseTimer = 0;
+
+/**
+ * Has SmolLM2 look for a better version of a sentence that was just finished,
+ * or after a pause, of the one being written.
+ */
+async function suggest(paused) {
+  if (!modelReady || suggesting || !settings.suggest || deleting || composing || answer?.state === 'working') return;
+  const n = note, text = n.text, at = ta.selectionStart;
+  const away = (x) => (x.s > at ? x.s - at + 1000 : Math.max(0, at - x.e));
+  const next = sentences(text)
+    .filter((x) => !read.has(x.text) && x.text.length <= 600 && x.text.split(/\s+/).length > 3)
+    .filter((x) => paused || (x.done && !(at > x.s && at < x.e)))
+    .sort((a, b) => away(a) - away(b))[0];
+  if (!next) return;
+  suggesting = true;
+  let better = null;
+  try {
+    const before = text.slice(text.lastIndexOf('\n', next.s - 1) + 1, next.s);
+    better = await invoke('suggest', { before, sentence: next.text, english: settings.english, words: [...skip()] });
+    // A sentence still being written gets no full stop.
+    if (!/[.!?]$/.test(next.text) && !next.done) better = better.replace(/[.?]$/, '');
+  } catch (e) {
+    // The model is busy with something else. Try again later.
+    if (e === 'busy') {
+      suggesting = false;
+      return pauseSoon();
+    }
+    better = next.text;
+  }
+  suggesting = false;
+  read.add(next.text);
+  if (deleting || correcting() || note !== n || !settings.suggest) return;
+  const d = difference(text, n.text, ta.selectionStart);
+  const [now] = shift([{ s: next.s, e: next.e }], d.at, d.gone, d.added.length);
+  // The sentence itself was changed in the meantime.
+  if (now && n.text.slice(now.s, now.e) === next.text) {
+    const ideas = betterWords(next.text, better).map((x) => ({ ...x, s: x.s + now.s, e: x.e + now.s, idea: true }));
+    findings = ideas.concat(findings.filter((f) => !(f.idea && overlap(f, now)) && !ideas.some((x) => overlap(x, f))));
+    render();
+  }
+  suggest(paused && n.text === text);
+}
+
+function pauseSoon() {
+  clearTimeout(pauseTimer);
+  pauseTimer = setTimeout(() => suggest(true), 1500);
+}
+
+/** The sentence with a better version waiting that is nearest the caret. */
+function suggestion(waiting) {
+  const ideas = waiting.filter((f) => f.idea);
+  if (!ideas.length) return null;
+  const at = ta.selectionStart;
+  const last = ideas.filter((f) => f.s <= at).pop() || ideas[0];
+  const home = sentences(note.text).find((x) => overlap(x, last));
+  return home && { ...home, edits: ideas.filter((f) => overlap(home, f)) };
+}
+
+function useSuggestion() {
+  const now = suggestion(asks());
+  if (!now) return;
+  remember();
+  const caret = ta.selectionStart;
+  put(applyEdits(note.text, note.fixes, now.edits, caret));
+  dropIdeas(now, true);
+}
+
+function ignoreSuggestion() {
+  const now = suggestion(asks());
+  if (now) dropIdeas(now, false);
+}
+
+function dropIdeas({ edits }, used) {
+  const mine = (f) => f.idea && edits.some((x) => x.s === f.s);
+  findings = findings.filter((f) => !mine(f));
+  if (used) for (const x of [...edits].reverse()) findings = shift(findings, x.s, x.e - x.s, x.to.length);
+  readAll();
+  after();
 }
 
 /** Keeps the current state for Ctrl+Z. `edits` are automatic fixes about to go in. */
@@ -210,6 +300,7 @@ function typed() {
   put(next);
   render();
   checkSoon(true);
+  pauseSoon();
 }
 
 function takeAsk(c) {
@@ -259,6 +350,7 @@ function openNote(n) {
   open = null;
   lastKind = '';
   if (panel === 'answer') panel = null;
+  readAll();
   ta.value = n.text;
   ta.setSelectionRange(n.text.length, n.text.length);
   $('scroll').scrollTop = 0;
@@ -400,6 +492,7 @@ function useCorrected() {
   panel = null;
   put(applyEdits(before, note.fixes, edits, ta.selectionStart));
   findings = [];
+  readAll();
   after();
   ta.focus();
 }
@@ -475,6 +568,7 @@ function render() {
   $('unsure').textContent = waiting.length ? `${waiting.length} to check` : '';
   $('unsure').hidden = !waiting.length;
   $('bar').hidden = note.text.trim().split(/\s+/).length < 6;
+  renderSuggestion(waiting);
   $('deleted').replaceChildren(...(removed ? ['Note deleted ', el('button', { className: 'main', onclick: bringBack }, 'Bring it back')] : []));
   renderPanel(waiting);
 }
@@ -508,6 +602,32 @@ function renderText() {
   parts.push(`${note.text.slice(at)}\u200b`);
   $('mirror').replaceChildren(...parts);
   $('hint').hidden = !!note.text;
+}
+
+let shownIdea = '';
+function renderSuggestion(waiting) {
+  const now = panel === 'answer' && answer?.kind === 'correct' ? null : suggestion(waiting);
+  const key = now ? JSON.stringify([now.text, now.edits]) : '';
+  if (key === shownIdea) return;
+  shownIdea = key;
+  $('suggestion').hidden = !now;
+  if (!now) return $('suggestion').replaceChildren();
+  $('suggestion').replaceChildren(
+    el('p', { role: 'status' }, ...marked(now.text, now.edits.map((x) => ({ ...x, s: x.s - now.s, e: x.e - now.s })))),
+    el('div', { className: 'buttons' },
+      el('button', { className: 'main', onclick: () => { useSuggestion(); ta.focus(); } }, 'Use this ', el('kbd', {}, 'Tab')),
+      el('button', { onclick: () => { ignoreSuggestion(); ta.focus(); } }, 'Ignore ', el('kbd', {}, 'Esc'))));
+}
+
+/** The text with its edits made, and each one marked. */
+function marked(text, edits) {
+  const out = [];
+  let at = 0;
+  for (const { s, e, to } of edits) {
+    out.push(text.slice(at, s), el('mark', {}, to));
+    at = e;
+  }
+  return [...out, text.slice(at)];
 }
 
 function options(m) {
@@ -557,6 +677,7 @@ function changesPanel(waiting) {
 function settingsPanel() {
   const set = (patch) => {
     Object.assign(settings, patch);
+    if (!settings.suggest) findings = findings.filter((f) => !f.idea);
     dress();
     saveSettings();
     render();
@@ -578,6 +699,7 @@ function settingsPanel() {
   return [
     heading('Settings'),
     toggle('Fix mistakes as I type', 'auto'),
+    modelReady && toggle('Suggest better sentences', 'suggest'),
     toggle('Dark screen', 'dark'),
     el('label', { className: 'pick' }, 'English', english),
     el('div', { className: 'words' }, el('h3', {}, 'My words'),
@@ -585,7 +707,7 @@ function settingsPanel() {
       el('div', { className: 'row' }, draft, el('button', { onclick: add }, 'Add')),
       ...settings.words.map((w) => el('div', { className: 'item' }, el('div', {}, w),
         el('button', { className: 'link', 'aria-label': `Remove ${w}`, onclick: () => set({ words: settings.words.filter((x) => x !== w) }) }, 'Remove')))),
-  ];
+  ].filter(Boolean);
 }
 
 function answerPanel() {
@@ -633,15 +755,8 @@ function correctedPanel(a, p) {
     return [p(left ? `SmartNote was not sure enough to change anything. ${left === 1 ? 'One word is' : `${left} words are`} still underlined in orange. Click a word to choose.`
       : 'SmartNote did not find any mistakes. It can miss some, so read the note through yourself too.', '', { role: 'status' })];
   }
-  const shown = [];
-  let at = 0;
-  for (const { s, e, to } of a.edits) {
-    shown.push(a.before.slice(at, s), el('mark', {}, to));
-    at = e;
-  }
-  shown.push(a.before.slice(at));
   return [
-    el('div', { className: 'answer' }, ...shown),
+    el('div', { className: 'answer' }, ...marked(a.before, a.edits)),
     el('div', { className: 'buttons' }, el('button', { className: 'main', onclick: useCorrected }, 'Use this'), el('button', { onclick: closePanel }, 'Keep mine')),
     p('Changed words are marked. Read them through, as some mistakes can be missed. Ctrl+Z puts your own words back.', 'soft', { role: 'status' })];
 }
@@ -661,6 +776,10 @@ ta.addEventListener('keydown', (e) => {
     e.preventDefault();
     if (key === 'y' || e.shiftKey) travel('redo', 'undo');
     else travel('undo', 'redo');
+  } else if (key === 'tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && shownIdea) {
+    // With nothing suggested, Tab moves on to the next button as usual.
+    e.preventDefault();
+    useSuggestion();
   }
 });
 ta.addEventListener('click', (e) => {
@@ -677,7 +796,8 @@ document.addEventListener('keydown', (e) => {
   if (open) {
     open = null;
     renderText();
-  } else if (panel) closePanel();
+  } else if (shownIdea) ignoreSuggestion();
+  else if (panel) closePanel();
 });
 const toggle = (name) => () => {
   if (panel === 'answer') stopAnswer();
