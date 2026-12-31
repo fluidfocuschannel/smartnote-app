@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyEdits, difference, likely, linesAbout, notInNote, scan, shift, title, toAsk, when, wordEdits } from '../ui/text.js';
+import { betterWords, sentences, applyEdits, difference, likely, linesAbout, notInNote, scan, shift, title, toAsk, when, wordEdits } from '../ui/text.js';
 
 const none = new Set();
 const fixed = (t, skip = none) => applyEdits(t, [], scan(t, 0, t.length, skip), 0).text;
@@ -175,4 +175,16 @@ test('shows what a correction changed, and nothing else', () => {
 test('asks about "since" with a length of time', () => {
   assert.deepEqual(asked('I have worked here since five years.'), ['since>for']);
   assert.deepEqual(asked('I have worked here since 2019, or since a year ago, or since Monday.'), []);
+});
+
+test('cuts a note into sentences, and knows which are finished', () => {
+  const t = 'Shopping list\n- Buy 2 kg. rice today. Call Dr. Rao!\n1. Bread\nI am going to';
+  const got = sentences(t);
+  assert.deepEqual(got.map((x) => [x.text, x.done]), [['Shopping list', true], ['Buy 2 kg. rice today.', true], ['Call Dr. Rao!', true], ['Bread', true], ['I am going to', false]]);
+  for (const x of got) assert.equal(t.slice(x.s, x.e), x.text);
+});
+
+test('a change to commas and stops alone is not worth suggesting', () => {
+  assert.deepEqual(betterWords('I was late but he waited', 'I was late, but he waited.'), []);
+  assert.deepEqual(betterWords('I catch a tran but he waited', 'I catch a train, but he waited.').map((x) => x.to), ['train,']);
 });

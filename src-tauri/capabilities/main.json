@@ -5,6 +5,7 @@
   "permissions": [
     "allow-check",
     "allow-settle",
+    "allow-suggest",
     "allow-correct",
     "allow-notes",
     "allow-save-note",

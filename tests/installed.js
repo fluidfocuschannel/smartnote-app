@@ -1,5 +1,6 @@
 // Uses the installed Windows app the way a person does: types a note with
-// mistakes, presses "Correct note" and then "Use this".
+// mistakes, presses "Correct note" and then "Use this". Then types a sentence
+// and takes the suggestion with Tab.
 //   node tests/installed.js path/to/smartnote.exe path/to/model.gguf
 import { execSync, spawn } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -85,6 +86,18 @@ try {
     if (!out.includes(want)) throw new Error(`"${want}" is missing`);
   }
   if (/\b(tp|yu|als|iam)\b/.test(out)) throw new Error('a typo is still there');
+
+  await press('New note');
+  await type('I have to go to the railway station to catch a tran. It leaves');
+  const typed = Date.now();
+  const idea = await until('a suggestion', () => js('document.querySelector("#suggestion p")?.textContent'), 60000);
+  console.log(`Suggested ${((Date.now() - typed) / 1000).toFixed(1)} s after typing:\n  ${idea}`);
+  for (const kind of ['keyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type: kind, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  await type(' at six');
+  await wait(300);
+  const line = await note();
+  console.log(`Note after Tab, and typing on:\n  ${line}`);
+  if (line !== 'I have to go to the railway station to catch a train. It leaves at six') throw new Error('Tab did not use the suggestion');
   socket.close();
 } finally {
   app.kill();

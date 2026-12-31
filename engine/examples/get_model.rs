@@ -23,7 +23,7 @@ fn main() {
     let mut checker = Checker::new("in");
     let mut settled = Default::default();
     let spelt = correct::spelling(&mut checker, &model, &mut settled, note, &[], || true).unwrap();
-    let right = correct::grammar(&model, &spelt, |_, _| true).unwrap();
+    let right = correct::grammar(&model, "", &spelt, |_, _| true).unwrap();
     println!("{:.1} s: {right}", start.elapsed().as_secs_f32());
     for want in [
         "would like",

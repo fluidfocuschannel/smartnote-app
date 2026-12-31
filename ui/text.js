@@ -196,6 +196,37 @@ export function applyEdits(text, fixes, edits, caret) {
   return { text, fixes, caret };
 }
 
+/**
+ * The sentences of a note, without list marks. `done` is true for one that has
+ * its end mark, or a new line after it.
+ */
+export function sentences(text) {
+  const out = [];
+  for (const line of text.matchAll(/[^\n]+/g)) {
+    const lead = line[0].match(/^\s*(?:(?:[-*•]|\d+[.)])\s+)?/)[0].length;
+    const ended = line.index + line[0].length < text.length;
+    let from = lead;
+    const add = (to) => {
+      const piece = line[0].slice(from, to), s = line.index + from + piece.length - piece.trimStart().length;
+      const e = line.index + from + piece.trimEnd().length;
+      from = to;
+      if (e > s) out.push({ s, e, text: text.slice(s, e), done: ended || /[.!?]$/.test(piece.trimEnd()) });
+    };
+    for (const m of line[0].matchAll(/[.!?]+\s+/g)) {
+      const end = m.index + m[0].length;
+      if (m.index >= from && !ENDS_SHORT.test(line[0].slice(0, end))) add(end);
+    }
+    add(line[0].length);
+  }
+  return out;
+}
+
+/** The changes worth showing in a sentence: not those to commas and stops only. */
+export function betterWords(old, now) {
+  const bare = (t) => (t.match(/[\p{L}\p{N}']+/gu) || []).join(' ');
+  return wordEdits(old, now).filter((d) => bare(d.from) !== bare(d.to));
+}
+
 /** What changed between two versions of a note, as edits for `applyEdits`. */
 export function wordEdits(old, now) {
   const cut = (t) => t.match(/[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}]+)*|\s|[^\p{L}\p{N}\p{M}\s]/gu) || [];

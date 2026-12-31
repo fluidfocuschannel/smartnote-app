@@ -86,10 +86,12 @@ pub fn spelling(
     Ok(String::from_utf16_lossy(&units))
 }
 
-/// Corrects the grammar of a note whose spelling is already right. `on_step`
+/// Corrects the grammar of a note whose spelling is already right. `before` is
+/// what comes before it on the same line, only to be read. `on_step`
 /// hears how many sentences are done, and returns false to stop.
 pub fn grammar(
     llm: &Llm,
+    before: &str,
     note: &str,
     mut on_step: impl FnMut(usize, usize) -> bool,
 ) -> Result<String, String> {
@@ -110,7 +112,8 @@ pub fn grammar(
             return Err("stopped".into());
         }
         // The sentence before helps to tell what this one is about.
-        let line = out.rsplit('\n').next().unwrap_or("");
+        let whole = format!("{before}{out}");
+        let line = whole.rsplit('\n').next().unwrap_or("");
         let from = line.char_indices().rev().nth(200).map_or(0, |(i, _)| i);
         let mut now = wrong_words(llm, &line[from..], part.text)?;
         // A second look helps where only half of a change was safe to use.
